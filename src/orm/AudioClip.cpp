@@ -81,7 +81,8 @@ namespace dspx {
                    << path.fileName
                    << path.formatEntryClassName
                    << path.userData
-                   << path.digest;
+                   << path.digest
+                   << path.embeddedKey;
             return dini::Value(bytesFromQByteArray(bytes));
         }
 
@@ -97,7 +98,8 @@ namespace dspx {
                    >> path.fileName
                    >> path.formatEntryClassName
                    >> path.userData
-                   >> path.digest;
+                   >> path.digest
+                   >> path.embeddedKey;
             return path;
         }
 
@@ -145,7 +147,8 @@ namespace dspx {
     }
 
     void AudioClip::setPath(const AudioPathInfo &path) {
-        ModelPrivate::get(model())->update(handle(), Schema::audioClipPathColumn(), valueFromAudioPathInfo(path));
+        const auto value = path.embeddedKey.isEmpty() ? path : AudioPathInfo{.embeddedKey = path.embeddedKey};
+        ModelPrivate::get(model())->update(handle(), Schema::audioClipPathColumn(), valueFromAudioPathInfo(value));
     }
 
     opendspx::AudioClip AudioClip::toOpenDSPX() const {
@@ -153,22 +156,37 @@ namespace dspx {
         toOpenDSPXBase(target);
 
         const auto audioPathInfo = path();
-        target.path = QDir(audioPathInfo.absoluteDir).filePath(audioPathInfo.fileName).toStdString();
         auto &diffscope = target.workspace["diffscope"];
         stdc::json::Object audio;
-        audio["relativeDir"] = audioPathInfo.relativeDir.toStdString();
-        audio["formatEntryClassName"] = audioPathInfo.formatEntryClassName.toStdString();
-        audio["userData"] = encodeUserData(audioPathInfo.userData).toStdString();
-        audio["digest"] = audioPathInfo.digest.toStdString();
+        if (audioPathInfo.embeddedKey.isEmpty()) {
+            target.path = QDir(audioPathInfo.absoluteDir).filePath(audioPathInfo.fileName).toStdString();
+            audio["relativeDir"] = audioPathInfo.relativeDir.toStdString();
+            audio["formatEntryClassName"] = audioPathInfo.formatEntryClassName.toStdString();
+            audio["userData"] = encodeUserData(audioPathInfo.userData).toStdString();
+            audio["digest"] = audioPathInfo.digest.toStdString();
+        } else {
+            audio["embeddedKey"] = audioPathInfo.embeddedKey.toStdString();
+        }
         diffscope["audio"] = std::move(audio);
         OpenDSPXConversion::convertClipToOpenDSPX(this, target);
         return target;
     }
 
     void AudioClip::fromOpenDSPX(const opendspx::AudioClip &clip) {
-        fromOpenDSPXBase(clip);
+        auto baseClip = clip;
+        if (auto it = baseClip.workspace.find("diffscope"); it != baseClip.workspace.end()) {
+            it->second.erase("audio");
+        }
+        fromOpenDSPXBase(baseClip);
 
         AudioPathInfo audioPathInfo;
+        if (auto it = clip.workspace.find("diffscope"); it != clip.workspace.end()) {
+            if (auto v = conv::optionalChain(it->second, "audio", "embeddedKey"); v.isString() && !v.toString().empty()) {
+                setPath(AudioPathInfo{.embeddedKey = QString::fromStdString(v.toString())});
+                OpenDSPXConversion::convertClipFromOpenDSPX(this, clip);
+                return;
+            }
+        }
         const QFileInfo fileInfo(QString::fromStdString(clip.path));
         audioPathInfo.absoluteDir = fileInfo.absolutePath();
         audioPathInfo.fileName = fileInfo.fileName();

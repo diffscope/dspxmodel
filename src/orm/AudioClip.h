@@ -24,6 +24,7 @@ namespace dspx {
         Q_PROPERTY(QString formatEntryClassName MEMBER formatEntryClassName)
         Q_PROPERTY(QVariant userData MEMBER userData)
         Q_PROPERTY(QString digest MEMBER digest)
+        Q_PROPERTY(QString embeddedKey MEMBER embeddedKey)
     public:
         QString absoluteDir;
         QString relativeDir;
@@ -31,6 +32,7 @@ namespace dspx {
         QString formatEntryClassName;
         QVariant userData;
         QString digest;
+        QString embeddedKey;
 
         bool operator==(const AudioPathInfo &other) const = default;
         bool operator!=(const AudioPathInfo &other) const = default;
