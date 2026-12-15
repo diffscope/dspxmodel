@@ -48,7 +48,8 @@ namespace dspx {
         }
 
         bool isValidFreeValue(const QVariant &value) {
-            return !value.isValid() || value.typeId() == QMetaType::Int;
+            const auto typeId = value.typeId();
+            return typeId == QMetaType::UnknownType || typeId == QMetaType::Int;
         }
 
         dini::Value valueFromVariant(const QVariant &value) {
@@ -86,10 +87,11 @@ namespace dspx {
             }
             for (std::size_t i = 0; i < count; ++i) {
                 const auto &value = values[static_cast<qsizetype>(i)];
-                const bool isNull = !value.isValid();
+                const auto typeId = value.typeId();
+                const bool isNull = typeId == QMetaType::UnknownType;
                 const int encodedValue = isNull
                     ? 0
-                    : value.typeId() == QMetaType::Int
+                    : typeId == QMetaType::Int
                         ? *static_cast<const int *>(value.constData())
                         : value.toInt();
                 writeU32(bytes, 8U + i * 4U, static_cast<std::uint32_t>(encodedValue));
