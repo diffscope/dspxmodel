@@ -7,6 +7,7 @@
 #include <functional>
 #include <optional>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -21,8 +22,14 @@
 
 #include <dspxmodelORM/private/ORMUtils_p.h>
 
+namespace opendspx {
+    struct Note;
+    struct Phoneme;
+}
+
 namespace dspx {
 
+    class Model;
     class ModelPrivate;
     class AnchorNode;
     class AudioClip;
@@ -47,6 +54,8 @@ namespace dspx {
     namespace orm {
 
         dini::DocumentEngine *getModelEngine(ModelPrivate &model);
+        Note *createNoteFromOpenDSPX(Model *model, const opendspx::Note &source, Handle parentHandle);
+        Phoneme *createPhonemeFromOpenDSPX(Model *model, const opendspx::Phoneme &source, Handle parentHandle);
         const dini::ItemSnapshot *currentEventSnapshot(ModelPrivate &model, dini::ItemId itemId);
         Handle resolveRoleRelation(ModelPrivate &model,
                                    Handle &cachedRelation,
@@ -346,10 +355,23 @@ namespace dspx {
                 }
 
                 std::vector<UpdateGroup> groups;
+                std::unordered_map<dini::ItemId, std::size_t> groupIndexById;
+                const bool useGroupIndex = changes.size() > 8;
+                if (useGroupIndex) {
+                    groupIndexById.reserve(changes.size());
+                }
                 for (const auto &change : changes) {
                     const bool membership = containsColumn(spec.membershipColumns, change.column);
                     const bool order = containsColumn(spec.orderColumns, change.column);
-                    auto *group = groupForChange(groups, change.itemId);
+                    UpdateGroup *group = nullptr;
+                    if (useGroupIndex) {
+                        const auto it = groupIndexById.find(change.itemId);
+                        if (it != groupIndexById.end()) {
+                            group = &groups[it->second];
+                        }
+                    } else {
+                        group = groupForChange(groups, change.itemId);
+                    }
                     if (!group) {
                         const auto *eventSnapshot = currentEventSnapshot(model, change.itemId);
                         if (!eventSnapshot && !getModelEngine(model)->contains(change.itemId)) {
@@ -362,6 +384,9 @@ namespace dspx {
                             .newSnapshot = std::move(snapshot),
                         });
                         group = &groups.back();
+                        if (useGroupIndex) {
+                            groupIndexById.emplace(change.itemId, groups.size() - 1);
+                        }
                     }
                     if (!hasChangeForColumn(*group, change.column)) {
                         applyValue(group->oldSnapshot, change.column, change.oldValue);
@@ -372,6 +397,7 @@ namespace dspx {
                     group->order = group->order || order;
                 }
 
+                std::vector<Owner *> ownersToRefresh;
                 for (const auto &group : groups) {
                     auto *item = spec.find(model, handleFromId(group.itemId));
                     auto *oldOwner = spec.ownerForSnapshot ? spec.ownerForSnapshot(model, group.oldSnapshot) : nullptr;
@@ -402,7 +428,16 @@ namespace dspx {
                     spec.sync(item, group.newSnapshot, true);
 
                     if ((group.membership || group.order) && spec.refreshOwner) {
-                        refreshUniqueOwner(oldOwner, newOwner, spec.refreshOwner, true);
+                        if (groups.size() == 1) {
+                            refreshUniqueOwner(oldOwner, newOwner, spec.refreshOwner, true);
+                        } else {
+                            for (auto *owner : {oldOwner, newOwner}) {
+                                if (owner && std::find(ownersToRefresh.begin(), ownersToRefresh.end(), owner) ==
+                                                 ownersToRefresh.end()) {
+                                    ownersToRefresh.push_back(owner);
+                                }
+                            }
+                        }
                     }
 
                     if (group.membership) {
@@ -418,6 +453,11 @@ namespace dspx {
                                 spec.itemInserted(newOwner, item, oldOwner);
                             }
                         }
+                    }
+                }
+                if (groups.size() > 1 && spec.refreshOwner) {
+                    for (auto *owner : ownersToRefresh) {
+                        spec.refreshOwner(owner, true);
                     }
                 }
             };
@@ -1091,6 +1131,10 @@ namespace dspx {
         bool applySingerColumn(Singer *item, const dini::ColumnHandle &column, const dini::Value &value, bool notify);
         void syncSourcesColumns(Sources *item, const dini::ItemSnapshot &snapshot, bool notify);
         bool applySourcesColumn(Sources *item, const dini::ColumnHandle &column, const dini::Value &value, bool notify);
+        void applyVibratoPointDataColumn(Note *note,
+                                         const dini::ColumnHandle &column,
+                                         const dini::Value &value,
+                                         bool notify);
         void syncKeySignatureColumns(KeySignature *item, const dini::ItemSnapshot &snapshot, bool notify);
         bool applyKeySignatureColumn(KeySignature *item, const dini::ColumnHandle &column, const dini::Value &value, bool notify);
         void syncTempoColumns(Tempo *item, const dini::ItemSnapshot &snapshot, bool notify);

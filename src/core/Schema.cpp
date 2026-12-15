@@ -80,23 +80,27 @@ namespace dspx {
         }
 
         dini::ItemSnapshot querySingle(dini::TransactionContext &ctx, const dini::TableHandle &table, quint64 id, const char *message) {
-            auto result = ctx.engine().query(table, {
-                .filter = dini::FilterExpression(dini::Filter(dini::FieldRef::id(), dini::ComparisonOperator::Equal, dini::Value(static_cast<std::uint64_t>(id))))
-            }).toVector();
-            if (result.size() != 1) {
+            if (!ctx.engine().contains(id)) {
                 throw dini::ConstraintError(message);
             }
-            return result.front();
+            auto snapshot = ctx.engine().read(id);
+            if (snapshot.containerKind != dini::ContainerKind::Table ||
+                snapshot.containerId != table.containerId()) {
+                throw dini::ConstraintError(message);
+            }
+            return snapshot;
         }
 
         dini::ItemSnapshot querySingle(dini::TransactionContext &ctx, const dini::ListHandle &list, quint64 id, const char *message) {
-            auto result = ctx.engine().query(list, {
-                .filter = dini::FilterExpression(dini::Filter(dini::FieldRef::id(), dini::ComparisonOperator::Equal, dini::Value(static_cast<std::uint64_t>(id))))
-            }).toVector();
-            if (result.size() != 1) {
+            if (!ctx.engine().contains(id)) {
                 throw dini::ConstraintError(message);
             }
-            return result.front();
+            auto snapshot = ctx.engine().read(id);
+            if (snapshot.containerKind != dini::ContainerKind::List ||
+                snapshot.containerId != list.containerId()) {
+                throw dini::ConstraintError(message);
+            }
+            return snapshot;
         }
 
         struct ParentVariantCheckHook {
@@ -812,6 +816,15 @@ namespace dspx {
                 }
 
                 std::vector<PlacementChange> placementChanges;
+                std::vector<dini::ItemId> parentUpdateIds;
+                for (const auto &change : changeSet.operations()) {
+                    if (change.kind() == dini::ChangeOperationKind::ColumnUpdated) {
+                        const auto &updated = std::get<dini::ColumnUpdatedChange>(change.payload());
+                        if (updated.column == parent.column()) {
+                            parentUpdateIds.push_back(updated.itemId);
+                        }
+                    }
+                }
                 for (const auto &change : changeSet.operations()) {
                     if (change.kind() == dini::ChangeOperationKind::ItemInserted) {
                         const auto &inserted = std::get<dini::ItemInsertedChange>(change.payload());
@@ -833,6 +846,13 @@ namespace dspx {
                         }
                         if (!affectsPlacement(updated.column)) {
                             continue;
+                        }
+                        if (updated.column != parent.column() &&
+                            std::find(parentUpdateIds.begin(), parentUpdateIds.end(), updated.itemId) == parentUpdateIds.end()) {
+                            if (!ctx.engine().contains(updated.itemId) ||
+                                itemValue(ctx.engine().read(updated.itemId), parent.column()).isNull()) {
+                                continue;
+                            }
                         }
                         applyPlacementUpdate(ctx, placementChanges, updated);
                     }
@@ -1188,6 +1208,15 @@ namespace dspx {
                 }
 
                 std::vector<OverlapChange> overlapChanges;
+                std::vector<dini::ItemId> parentUpdateIds;
+                for (const auto &change : changeSet.operations()) {
+                    if (change.kind() == dini::ChangeOperationKind::ColumnUpdated) {
+                        const auto &updated = std::get<dini::ColumnUpdatedChange>(change.payload());
+                        if (updated.column == parent.column()) {
+                            parentUpdateIds.push_back(updated.itemId);
+                        }
+                    }
+                }
                 for (const auto &change : changeSet.operations()) {
                     if (change.kind() == dini::ChangeOperationKind::ItemInserted) {
                         const auto &inserted = std::get<dini::ItemInsertedChange>(change.payload());
@@ -1208,6 +1237,13 @@ namespace dspx {
                         }
                         if (!affectsOverlap(updated.column)) {
                             continue;
+                        }
+                        if (updated.column != parent.column() &&
+                            std::find(parentUpdateIds.begin(), parentUpdateIds.end(), updated.itemId) == parentUpdateIds.end()) {
+                            if (!ctx.engine().contains(updated.itemId) ||
+                                itemValue(ctx.engine().read(updated.itemId), parent.column()).isNull()) {
+                                continue;
+                            }
                         }
 
                         applyOverlapUpdate(ctx, overlapChanges, updated);
@@ -2447,6 +2483,18 @@ namespace dspx {
                     .start = notePositionColumn,
                     .end = noteEndColumn,
                 });
+                noteVibratoAmplitudeDataColumn = noteTableBuilder.addColumn({
+                    .debugName = "vibratoAmplitudeData",
+                    .type = dini::ValueType::Binary,
+                    .defaultValue = dini::Value(dini::ByteArray {}),
+                    .nullable = false,
+                });
+                noteVibratoFrequencyDataColumn = noteTableBuilder.addColumn({
+                    .debugName = "vibratoFrequencyData",
+                    .type = dini::ValueType::Binary,
+                    .defaultValue = dini::Value(dini::ByteArray {}),
+                    .nullable = false,
+                });
                 addBeforeApplyHook(noteTableBuilder, ParentVariantCheckHook(clipTable, noteParent, singingClipVariant));
                 addBeforeApplyHook(noteTableBuilder, OrderedLinkHook(noteTable,
                                                                      noteParent,
@@ -2486,16 +2534,6 @@ namespace dspx {
                     .defaultValue = dini::Value(dini::ByteArray {}),
                     .nullable = false,
                 });
-                addBeforeCommitHook(relationTableBuilder, RequiredRoleRowsHook(noteTable,
-                                                                               noteVibratoPointRelationTable,
-                                                                               noteVibratoPointRelationParent,
-                                                                               noteVibratoPointRelationRoleColumn,
-                                                                               2));
-                addBeforeCommitHook(noteTableBuilder, RequiredRoleRowsHook(noteTable,
-                                                                           noteVibratoPointRelationTable,
-                                                                           noteVibratoPointRelationParent,
-                                                                           noteVibratoPointRelationRoleColumn,
-                                                                           2));
             }
 
             void buildVibratoPointList() {
@@ -2824,7 +2862,9 @@ namespace dspx {
             dini::ColumnHandle noteEditedPronunciationColumn;
             dini::ColumnHandle noteVibratoAmplitudeColumn;
             dini::ColumnHandle noteVibratoEndColumn;
-            dini::ColumnHandle noteVibratoFrequencyColumn;
+                dini::ColumnHandle noteVibratoFrequencyColumn;
+                dini::ColumnHandle noteVibratoAmplitudeDataColumn;
+                dini::ColumnHandle noteVibratoFrequencyDataColumn;
             dini::ColumnHandle noteVibratoOffsetColumn;
             dini::ColumnHandle noteVibratoPhaseColumn;
             dini::ColumnHandle noteVibratoStartColumn;
@@ -3323,9 +3363,17 @@ namespace dspx {
         return g.noteVibratoEndColumn;
     }
 
-    dini::ColumnHandle Schema::noteVibratoFrequencyColumn() {
-        return g.noteVibratoFrequencyColumn;
-    }
+                dini::ColumnHandle Schema::noteVibratoFrequencyColumn() {
+                    return g.noteVibratoFrequencyColumn;
+                }
+
+                dini::ColumnHandle Schema::noteVibratoAmplitudeDataColumn() {
+                    return g.noteVibratoAmplitudeDataColumn;
+                }
+
+                dini::ColumnHandle Schema::noteVibratoFrequencyDataColumn() {
+                    return g.noteVibratoFrequencyDataColumn;
+                }
 
     dini::ColumnHandle Schema::noteVibratoOffsetColumn() {
         return g.noteVibratoOffsetColumn;

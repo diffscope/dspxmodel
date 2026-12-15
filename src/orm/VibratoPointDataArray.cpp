@@ -108,6 +108,12 @@ namespace dspx {
             return decodePoints(orm::snapshotValue(snapshot, Schema::noteVibratoPointRelationDataColumn()));
         }
 
+        dini::ColumnHandle vibratoDataColumn(VibratoPointDataArray::VibratoPointRole role) {
+            return role == VibratoPointDataArray::Amplitude
+                ? Schema::noteVibratoAmplitudeDataColumn()
+                : Schema::noteVibratoFrequencyDataColumn();
+        }
+
         void applyStoredPoints(VibratoPointDataArray *owner, const QList<QPointF> &newItems) {
             auto *ownerData = VibratoPointDataArrayPrivate::get(owner);
             const auto &oldItems = ownerData->items;
@@ -222,6 +228,26 @@ namespace dspx {
     }
 
     namespace orm {
+
+        void applyVibratoPointDataColumn(Note *note,
+                                         const dini::ColumnHandle &column,
+                                         const dini::Value &value,
+                                         bool notify) {
+            if (!note) {
+                return;
+            }
+            const bool amplitude = column == Schema::noteVibratoAmplitudeDataColumn();
+            const bool frequency = column == Schema::noteVibratoFrequencyDataColumn();
+            if (!amplitude && !frequency) {
+                return;
+            }
+            auto *owner = amplitude ? note->vibratoAmplitudeControlPoints()
+                                    : note->vibratoFrequencyControlPoints();
+            if (!owner || !notify || VibratoPointDataArrayPrivate::get(owner)->suppressNotifications) {
+                return;
+            }
+            applyStoredPoints(owner, decodePoints(value));
+        }
 
         const TableBinding &vibratoPointRelationTableBinding() {
             static const TableBinding binding {
@@ -402,10 +428,10 @@ namespace dspx {
     // update the cache incrementally via applySplice()/applyRotate().
     void VibratoPointDataArrayPrivate::refresh(bool notify, bool itemsChanged) {
         Q_Q(VibratoPointDataArray);
-        const auto relation = relationHandle();
         auto *modelData = ModelPrivate::get(note->model());
-        if (relation && modelData->engine->contains(orm::idFromHandle(relation))) {
-            items = pointsFromSnapshot(modelData->engine->read(orm::idFromHandle(relation)));
+        if (modelData->engine->contains(orm::idFromHandle(note->handle()))) {
+            items = decodePoints(orm::snapshotValue(modelData->engine->read(orm::idFromHandle(note->handle())),
+                                                    vibratoDataColumn(role)));
         } else {
             items = {};
         }
@@ -496,11 +522,6 @@ namespace dspx {
         if (index < 0 || length < 0 || index > d->size || length > d->size - index) {
             return false;
         }
-        const auto associationValue = d->associationValue();
-        if (associationValue.isNull()) {
-            return false;
-        }
-
         auto *modelData = ModelPrivate::get(note()->model());
         modelData->requireTransaction();
         emit aboutToSplice(index, length, values);
@@ -519,12 +540,11 @@ namespace dspx {
             std::ranges::copy_n(values.cbegin(), insertedCount, newItems.begin() + index);
         }
         auto encoded = encodePoints(newItems);
-        const auto relationId = orm::idFromHandle(orm::handleFromValue(associationValue));
         d->suppressNotifications = true;
         if (!(length == 0 && values.isEmpty())) {
             try {
-                modelData->update(orm::handleFromId(relationId),
-                                  Schema::noteVibratoPointRelationDataColumn(),
+                modelData->update(note()->handle(),
+                                  vibratoDataColumn(d->role),
                                   dini::Value(std::move(encoded)));
             } catch (...) {
                 d->suppressNotifications = false;
@@ -548,10 +568,6 @@ namespace dspx {
         if (leftIndex < 0 || middleIndex < leftIndex || rightIndex < middleIndex || rightIndex > d->size) {
             return false;
         }
-        const auto associationValue = d->associationValue();
-        if (associationValue.isNull()) {
-            return false;
-        }
         auto *modelData = ModelPrivate::get(note()->model());
         modelData->requireTransaction();
         QList<QPointF> newItems = d->items;
@@ -559,11 +575,10 @@ namespace dspx {
                     newItems.begin() + middleIndex,
                     newItems.begin() + rightIndex);
         auto encoded = encodePoints(newItems);
-        const auto relationId = orm::idFromHandle(orm::handleFromValue(associationValue));
         d->suppressNotifications = true;
         try {
-            modelData->update(orm::handleFromId(relationId),
-                              Schema::noteVibratoPointRelationDataColumn(),
+            modelData->update(note()->handle(),
+                              vibratoDataColumn(d->role),
                               dini::Value(std::move(encoded)));
         } catch (...) {
             d->suppressNotifications = false;

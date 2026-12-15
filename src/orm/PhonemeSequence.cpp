@@ -401,6 +401,10 @@ namespace dspx {
             removeItem(firstItem());
         }
         for (const auto &source : phonemes) {
+            if (role() != Original) {
+                orm::createPhonemeFromOpenDSPX(note()->model(), source, note()->handle());
+                continue;
+            }
             auto *phoneme = role() == Original ? note()->model()->createOriginalPhoneme()
                                                : note()->model()->createPhoneme();
             phoneme->fromOpenDSPX(source);

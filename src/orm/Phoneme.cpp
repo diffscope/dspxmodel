@@ -21,6 +21,23 @@ namespace dspx {
 
     namespace {
 
+        std::vector<dini::ColumnValue> phonemeValuesFromOpenDSPX(const opendspx::Phoneme &phoneme,
+                                                                 std::optional<dini::Value> parentValue = {}) {
+            std::vector<dini::ColumnValue> values;
+            values.reserve(parentValue.has_value() ? 5 : 4);
+            values.push_back({.column = Schema::phonemeLanguageColumn(),
+                              .value = orm::valueFromString(QString::fromStdString(phoneme.language))});
+            values.push_back({.column = Schema::phonemeTokenColumn(),
+                              .value = orm::valueFromString(QString::fromStdString(phoneme.token))});
+            values.push_back({.column = Schema::phonemeStartColumn(),
+                              .value = dini::Value(static_cast<std::int64_t>(phoneme.start))});
+            values.push_back({.column = Schema::phonemeOnsetColumn(), .value = dini::Value(phoneme.onset)});
+            if (parentValue.has_value()) {
+                values.push_back({.column = Schema::phonemeParent().column(), .value = std::move(*parentValue)});
+            }
+            return values;
+        }
+
         PhonemeSequence *phonemeOwnerFromAssociationValue(ModelPrivate &model, const dini::Value &value) {
             const auto noteHandle = orm::handleFromValue(value);
             if (!noteHandle) {
@@ -49,6 +66,14 @@ namespace dspx {
     }
 
     namespace orm {
+
+        Phoneme *createPhonemeFromOpenDSPX(Model *model, const opendspx::Phoneme &source, Handle parentHandle) {
+            auto *modelData = ModelPrivate::get(model);
+            auto id = modelData->requireTransaction()->insert(
+                Schema::phonemeTable(),
+                phonemeValuesFromOpenDSPX(source, orm::valueFromHandle(parentHandle)));
+            return modelData->ensure<Phoneme>(orm::handleFromId(id));
+        }
 
         const OrderSpec &phonemeOrderSpec() {
             static const OrderSpec spec {{Schema::phonemeStartColumn()}, true};
@@ -274,16 +299,7 @@ namespace dspx {
             setOnset(phoneme.onset);
             return;
         }
-        std::vector<dini::ColumnValue> values;
-        values.reserve(4);
-        values.push_back({.column = Schema::phonemeLanguageColumn(),
-                          .value = orm::valueFromString(QString::fromStdString(phoneme.language))});
-        values.push_back({.column = Schema::phonemeTokenColumn(),
-                          .value = orm::valueFromString(QString::fromStdString(phoneme.token))});
-        values.push_back({.column = Schema::phonemeStartColumn(),
-                          .value = dini::Value(static_cast<std::int64_t>(phoneme.start))});
-        values.push_back({.column = Schema::phonemeOnsetColumn(), .value = dini::Value(phoneme.onset)});
-        ModelPrivate::get(model())->update(handle(), std::move(values));
+        ModelPrivate::get(model())->update(handle(), phonemeValuesFromOpenDSPX(phoneme));
     }
 
 }

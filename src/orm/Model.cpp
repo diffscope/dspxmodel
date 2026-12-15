@@ -378,6 +378,16 @@ namespace dspx {
             return;
         }
         const auto &operations = event.changeSet.operations();
+        if (operations.size() == 1) {
+            if (const auto *change = std::get_if<dini::ColumnUpdatedChange>(&operations.front().payload())) {
+                applyColumnUpdated(*change);
+                return;
+            }
+            if (const auto *change = std::get_if<dini::ComputedColumnUpdatedChange>(&operations.front().payload())) {
+                applyComputedColumnUpdated(*change);
+                return;
+            }
+        }
         if (!operations.empty()) {
             const orm::ListBinding *binding = nullptr;
             const auto &firstPayload = operations.front().payload();
@@ -392,7 +402,17 @@ namespace dspx {
                 return;
             }
         }
-        const auto snapshotsAfterOperations = buildEventSnapshotsAfterOperations(engine, event.changeSet);
+        bool singleItemColumnBatch = !operations.empty();
+        for (const auto &operation : operations) {
+            if (operation.kind() != dini::ChangeOperationKind::ColumnUpdated &&
+                operation.kind() != dini::ChangeOperationKind::ComputedColumnUpdated) {
+                singleItemColumnBatch = false;
+                break;
+            }
+        }
+        const auto snapshotsAfterOperations = singleItemColumnBatch
+            ? std::vector<QHash<dini::ItemId, dini::ItemSnapshot>> {}
+            : buildEventSnapshotsAfterOperations(engine, event.changeSet);
         std::vector<bool> handledDataArrayOperations;
         std::vector<std::function<void()>> dataArrayNotifications;
         if (event.origin == dini::EventOrigin::Undo || event.origin == dini::EventOrigin::Redo) {
@@ -916,22 +936,7 @@ namespace dspx {
             throw;
         }
         d->creatingNoteRelations = false;
-        const auto noteValue = dini::Value(static_cast<std::uint64_t>(id));
-        const auto amplitudeRelationId = transaction->insert(Schema::noteVibratoPointRelationTable(), {
-            dini::ColumnValue {.column = Schema::noteVibratoPointRelationParent().column(), .value = noteValue},
-            dini::ColumnValue {.column = Schema::noteVibratoPointRelationRoleColumn(), .value = dini::Value(static_cast<std::int64_t>(VibratoPointDataArray::Amplitude))},
-        });
-        const auto frequencyRelationId = transaction->insert(Schema::noteVibratoPointRelationTable(), {
-            dini::ColumnValue {.column = Schema::noteVibratoPointRelationParent().column(), .value = noteValue},
-            dini::ColumnValue {.column = Schema::noteVibratoPointRelationRoleColumn(), .value = dini::Value(static_cast<std::int64_t>(VibratoPointDataArray::Frequency))},
-        });
         auto *note = d->ensure<Note>(orm::handleFromId(id));
-        auto *amplitude = VibratoPointDataArrayPrivate::get(note->vibratoAmplitudeControlPoints());
-        amplitude->cachedRelationHandle = orm::handleFromId(amplitudeRelationId);
-        amplitude->cachedRelationEpoch = d->roleRelationCacheEpoch;
-        auto *frequency = VibratoPointDataArrayPrivate::get(note->vibratoFrequencyControlPoints());
-        frequency->cachedRelationHandle = orm::handleFromId(frequencyRelationId);
-        frequency->cachedRelationEpoch = d->roleRelationCacheEpoch;
         return note;
     }
 

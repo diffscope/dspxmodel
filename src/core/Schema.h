@@ -136,7 +136,9 @@ namespace dspx {
         static dini::ColumnHandle noteEditedPronunciationColumn();
         static dini::ColumnHandle noteVibratoAmplitudeColumn();
         static dini::ColumnHandle noteVibratoEndColumn();
-        static dini::ColumnHandle noteVibratoFrequencyColumn();
+    static dini::ColumnHandle noteVibratoFrequencyColumn();
+    static dini::ColumnHandle noteVibratoAmplitudeDataColumn();
+    static dini::ColumnHandle noteVibratoFrequencyDataColumn();
         static dini::ColumnHandle noteVibratoOffsetColumn();
         static dini::ColumnHandle noteVibratoPhaseColumn();
         static dini::ColumnHandle noteVibratoStartColumn();

@@ -70,9 +70,65 @@ namespace dspx {
             return bindings;
         }
 
+        std::vector<dini::ColumnValue> noteValuesFromOpenDSPX(const opendspx::Note &note,
+                                                              std::optional<dini::Value> parentValue = {}) {
+            std::vector<dini::ColumnValue> values;
+            values.reserve(parentValue.has_value() ? 16 : 15);
+            values.push_back({.column = Schema::noteWorkspaceColumn(),
+                              .value = dini::Value(conv::serializeWorkspace(note.workspace))});
+            values.push_back({.column = Schema::notePositionColumn(),
+                              .value = dini::Value(static_cast<std::int64_t>(note.pos))});
+            values.push_back({.column = Schema::noteLengthColumn(),
+                              .value = dini::Value(static_cast<std::int64_t>(note.length))});
+            values.push_back({.column = Schema::noteKeyNumberColumn(),
+                              .value = dini::Value(static_cast<std::int64_t>(note.keyNum))});
+            values.push_back({.column = Schema::noteCentShiftColumn(),
+                              .value = dini::Value(static_cast<std::int64_t>(note.centShift))});
+            values.push_back({.column = Schema::noteLanguageColumn(),
+                              .value = orm::valueFromString(QString::fromStdString(note.language))});
+            values.push_back({.column = Schema::noteLyricColumn(),
+                              .value = orm::valueFromString(QString::fromStdString(note.lyric))});
+            values.push_back({.column = Schema::noteEditedPronunciationColumn(),
+                              .value = orm::valueFromString(QString::fromStdString(note.pronunciation.edited))});
+            values.push_back({.column = Schema::noteVibratoStartColumn(),
+                              .value = dini::Value(note.vibrato.start)});
+            values.push_back({.column = Schema::noteVibratoEndColumn(),
+                              .value = dini::Value(note.vibrato.end)});
+            values.push_back({.column = Schema::noteVibratoAmplitudeColumn(),
+                              .value = dini::Value(static_cast<std::int64_t>(note.vibrato.amp))});
+            values.push_back({.column = Schema::noteVibratoFrequencyColumn(),
+                              .value = dini::Value(note.vibrato.freq)});
+            values.push_back({.column = Schema::noteVibratoPhaseColumn(),
+                              .value = dini::Value(note.vibrato.phase)});
+            values.push_back({.column = Schema::noteVibratoOffsetColumn(),
+                              .value = dini::Value(static_cast<std::int64_t>(note.vibrato.offset))});
+            if (parentValue.has_value()) {
+                values.push_back({.column = Schema::noteParent().column(), .value = std::move(*parentValue)});
+            }
+            return values;
+        }
+
     }
 
     namespace orm {
+
+        Note *createNoteFromOpenDSPX(Model *model, const opendspx::Note &source, Handle parentHandle) {
+            auto *modelData = ModelPrivate::get(model);
+            auto id = modelData->requireTransaction()->insert(
+                Schema::noteTable(),
+                noteValuesFromOpenDSPX(source, orm::valueFromHandle(parentHandle)));
+            auto *note = modelData->ensure<Note>(orm::handleFromId(id));
+            if (!note) {
+                return nullptr;
+            }
+            note->setOriginalPronunciation(QString::fromStdString(source.pronunciation.original));
+            note->originalPhonemes()->fromOpenDSPX(source.phonemes.original);
+            note->editedPhonemes()->fromOpenDSPX(source.phonemes.edited);
+            note->vibratoAmplitudeControlPoints()->fromOpenDSPX(source.vibrato.points.amp);
+            note->vibratoFrequencyControlPoints()->fromOpenDSPX(source.vibrato.points.freq);
+            OpenDSPXConversion::convertNoteFromOpenDSPX(note, source);
+            return note;
+        }
 
         const OrderSpec &noteOrderSpec() {
             static const OrderSpec spec {{Schema::notePositionColumn(), Schema::noteLengthColumn(), Schema::noteKeyNumberColumn()}, true};
@@ -120,6 +176,11 @@ namespace dspx {
         }
 
         bool applyNoteColumn(Note *item, const dini::ColumnHandle &column, const dini::Value &value, bool notify) {
+            if (column == Schema::noteVibratoAmplitudeDataColumn() ||
+                column == Schema::noteVibratoFrequencyDataColumn()) {
+                orm::applyVibratoPointDataColumn(item, column, value, notify);
+                return true;
+            }
             return applyColumnBinding(noteColumnBindings(), item, column, value, notify);
         }
 
@@ -377,38 +438,7 @@ namespace dspx {
     }
 
     void Note::fromOpenDSPX(const opendspx::Note &note) {
-        Q_D(Note);
-        std::vector<dini::ColumnValue> values;
-        values.reserve(15);
-        values.push_back({.column = Schema::noteWorkspaceColumn(),
-                          .value = dini::Value(conv::serializeWorkspace(note.workspace))});
-        values.push_back({.column = Schema::notePositionColumn(),
-                          .value = dini::Value(static_cast<std::int64_t>(note.pos))});
-        values.push_back({.column = Schema::noteLengthColumn(),
-                          .value = dini::Value(static_cast<std::int64_t>(note.length))});
-        values.push_back({.column = Schema::noteKeyNumberColumn(),
-                          .value = dini::Value(static_cast<std::int64_t>(note.keyNum))});
-        values.push_back({.column = Schema::noteCentShiftColumn(),
-                          .value = dini::Value(static_cast<std::int64_t>(note.centShift))});
-        values.push_back({.column = Schema::noteLanguageColumn(),
-                          .value = orm::valueFromString(QString::fromStdString(note.language))});
-        values.push_back({.column = Schema::noteLyricColumn(),
-                          .value = orm::valueFromString(QString::fromStdString(note.lyric))});
-        values.push_back({.column = Schema::noteEditedPronunciationColumn(),
-                          .value = orm::valueFromString(QString::fromStdString(note.pronunciation.edited))});
-        values.push_back({.column = Schema::noteVibratoStartColumn(),
-                          .value = dini::Value(note.vibrato.start)});
-        values.push_back({.column = Schema::noteVibratoEndColumn(),
-                          .value = dini::Value(note.vibrato.end)});
-        values.push_back({.column = Schema::noteVibratoAmplitudeColumn(),
-                          .value = dini::Value(static_cast<std::int64_t>(note.vibrato.amp))});
-        values.push_back({.column = Schema::noteVibratoFrequencyColumn(),
-                          .value = dini::Value(note.vibrato.freq)});
-        values.push_back({.column = Schema::noteVibratoPhaseColumn(),
-                          .value = dini::Value(note.vibrato.phase)});
-        values.push_back({.column = Schema::noteVibratoOffsetColumn(),
-                          .value = dini::Value(static_cast<std::int64_t>(note.vibrato.offset))});
-        ModelPrivate::get(model())->update(handle(), std::move(values));
+        ModelPrivate::get(model())->update(handle(), noteValuesFromOpenDSPX(note));
         setOriginalPronunciation(QString::fromStdString(note.pronunciation.original));
         originalPhonemes()->fromOpenDSPX(note.phonemes.original);
         editedPhonemes()->fromOpenDSPX(note.phonemes.edited);
