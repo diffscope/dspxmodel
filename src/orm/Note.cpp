@@ -114,9 +114,17 @@ namespace dspx {
 
         Note *createNoteFromOpenDSPX(Model *model, const opendspx::Note &source, Handle parentHandle) {
             auto *modelData = ModelPrivate::get(model);
-            auto id = modelData->requireTransaction()->insert(
-                Schema::noteTable(),
-                noteValuesFromOpenDSPX(source, orm::valueFromHandle(parentHandle)));
+            dini::ItemId id = 0;
+            modelData->creatingNoteRelations = true;
+            try {
+                id = modelData->requireTransaction()->insert(
+                    Schema::noteTable(),
+                    noteValuesFromOpenDSPX(source, orm::valueFromHandle(parentHandle)));
+            } catch (...) {
+                modelData->creatingNoteRelations = false;
+                throw;
+            }
+            modelData->creatingNoteRelations = false;
             auto *note = modelData->ensure<Note>(orm::handleFromId(id));
             if (!note) {
                 return nullptr;
@@ -215,9 +223,9 @@ namespace dspx {
         d->editedPhonemes = PhonemeSequencePrivate::create(this, PhonemeSequence::Edited);
         d->vibratoAmplitudeControlPoints = VibratoPointDataArrayPrivate::create(this, VibratoPointDataArray::Amplitude);
         d->vibratoFrequencyControlPoints = VibratoPointDataArrayPrivate::create(this, VibratoPointDataArray::Frequency);
-        PhonemeSequencePrivate::get(d->originalPhonemes)->refresh(false);
-        PhonemeSequencePrivate::get(d->editedPhonemes)->refresh(false);
         if (!ModelPrivate::get(model)->creatingNoteRelations) {
+            PhonemeSequencePrivate::get(d->originalPhonemes)->refresh(false);
+            PhonemeSequencePrivate::get(d->editedPhonemes)->refresh(false);
             VibratoPointDataArrayPrivate::get(d->vibratoAmplitudeControlPoints)->refresh(false, false);
             VibratoPointDataArrayPrivate::get(d->vibratoFrequencyControlPoints)->refresh(false, false);
         }

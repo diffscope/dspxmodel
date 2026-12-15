@@ -1339,10 +1339,9 @@ namespace dspx {
                                                                    const dini::ItemSnapshot &probe,
                                                                    const std::vector<dini::ItemSnapshot> &virtualItems,
                                                                    const std::set<dini::ItemId> &excludedIds) const {
-                std::vector<dini::ItemSnapshot> items;
                 const auto parentValue = itemValue(probe, parent.column());
                 if (parentValue.isNull()) {
-                    return items;
+                    return {};
                 }
 
                 auto existingItems = intervalIndex.has_value()
@@ -1360,12 +1359,14 @@ namespace dspx {
                                                                   dini::Value(start(probe)))),
                           }),
                       }).toVector();
-                for (const auto &item : existingItems) {
+                std::vector<dini::ItemSnapshot> items;
+                items.reserve(existingItems.size() + virtualItems.size());
+                for (auto &item : existingItems) {
                     if (excludedIds.find(item.id) != excludedIds.end() || virtualItemById(virtualItems, item.id)) {
                         continue;
                     }
                     if (overlaps(probe, item)) {
-                        items.push_back(item);
+                        items.push_back(std::move(item));
                     }
                 }
                 for (const auto &item : virtualItems) {
@@ -1387,8 +1388,7 @@ namespace dspx {
             }
 
             void adjustCount(dini::TransactionContext &ctx, dini::ItemId itemId, std::int64_t delta) const {
-                const auto item = ctx.engine().read(itemId);
-                const auto count = itemValue(item, overlapCountColumn).asInt64();
+                const auto count = ctx.engine().read(itemId, overlapCountColumn).asInt64();
                 updateCount(ctx, itemId, count + delta);
             }
 

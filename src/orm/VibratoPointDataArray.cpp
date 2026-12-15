@@ -425,8 +425,8 @@ namespace dspx {
         Q_Q(VibratoPointDataArray);
         auto *modelData = ModelPrivate::get(note->model());
         if (modelData->engine->contains(orm::idFromHandle(note->handle()))) {
-            items = decodePoints(orm::snapshotValue(modelData->engine->read(orm::idFromHandle(note->handle())),
-                                                    vibratoDataColumn(role)));
+            items = decodePoints(modelData->engine->read(orm::idFromHandle(note->handle()),
+                                                         vibratoDataColumn(role)));
         } else {
             items = {};
         }
