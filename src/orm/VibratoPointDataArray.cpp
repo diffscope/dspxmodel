@@ -138,6 +138,29 @@ namespace dspx {
             if (removedCount == 0 && insertedValues.isEmpty()) {
                 return;
             }
+            const auto right = static_cast<std::size_t>(newCount - suffix);
+            if (removedCount == insertedValues.size() && removedCount > 1) {
+                for (std::size_t shift = 1; shift < removedCount; ++shift) {
+                    bool matches = true;
+                    for (std::size_t i = 0; i < removedCount; ++i) {
+                        const auto sourceIndex = prefix + (i + shift) % removedCount;
+                        if (oldItems[static_cast<qsizetype>(sourceIndex)] !=
+                            newItems[static_cast<qsizetype>(prefix + i)]) {
+                            matches = false;
+                            break;
+                        }
+                    }
+                    if (matches) {
+                        const auto leftIndex = static_cast<int>(prefix);
+                        const auto middleIndex = static_cast<int>(prefix + shift);
+                        const auto rightIndex = static_cast<int>(right);
+                        emit owner->aboutToRotate(leftIndex, middleIndex, rightIndex);
+                        ownerData->applyRotate(leftIndex, middleIndex, rightIndex, true);
+                        emit owner->rotated(leftIndex, middleIndex, rightIndex);
+                        return;
+                    }
+                }
+            }
             const auto index = static_cast<int>(prefix);
             const auto removed = static_cast<int>(removedCount);
             emit owner->aboutToSplice(index, removed, insertedValues);
