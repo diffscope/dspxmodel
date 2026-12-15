@@ -52,10 +52,10 @@ namespace dspx {
             return value.isValid() ? dini::Value(static_cast<std::int64_t>(value.toInt())) : dini::Value::null();
         }
 
-        std::vector<dini::ColumnValue> freeValueValues(const QVariant &value) {
-            return {
-                dini::ColumnValue {.column = Schema::freeValueValueColumn(), .value = valueFromVariant(value)},
-            };
+        dini::ColumnValueList freeValueValues(const QVariant &value) {
+            dini::ColumnValueList values;
+            values.push_back({.column = Schema::freeValueValueColumn(), .value = valueFromVariant(value)});
+            return values;
         }
 
         struct DataArrayChangeGroup {

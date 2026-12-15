@@ -43,11 +43,11 @@ namespace dspx {
             return result;
         }
 
-        std::vector<dini::ColumnValue> pointValues(const QPointF &point) {
-            return {
-                dini::ColumnValue {.column = Schema::vibratoPointXColumn(), .value = dini::Value(point.x())},
-                dini::ColumnValue {.column = Schema::vibratoPointYColumn(), .value = dini::Value(point.y())},
-            };
+        dini::ColumnValueList pointValues(const QPointF &point) {
+            dini::ColumnValueList values;
+            values.push_back({.column = Schema::vibratoPointXColumn(), .value = dini::Value(point.x())});
+            values.push_back({.column = Schema::vibratoPointYColumn(), .value = dini::Value(point.y())});
+            return values;
         }
 
         struct DataArrayChangeGroup {

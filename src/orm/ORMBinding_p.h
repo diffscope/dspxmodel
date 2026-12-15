@@ -988,6 +988,25 @@ namespace dspx {
                         return false;
                     }
 
+                    const auto &firstPayload = operations.front().payload();
+                    const dini::Value *firstAssociation = nullptr;
+                    if (const auto *change = std::get_if<dini::ListInsertedChange>(&firstPayload);
+                        change && change->list == spec.list) {
+                        firstAssociation = &change->associationValue;
+                    } else if (const auto *change = std::get_if<dini::ListRemovedChange>(&firstPayload);
+                               change && change->list == spec.list) {
+                        firstAssociation = &change->associationValue;
+                    } else if (const auto *change = std::get_if<dini::ListRotatedChange>(&firstPayload);
+                               change && change->list == spec.list) {
+                        firstAssociation = &change->associationValue;
+                    }
+                    if (firstAssociation) {
+                        auto *firstOwner = spec.ownerForAssociationValue(model, *firstAssociation);
+                        if (suppressed(firstOwner)) {
+                            return true;
+                        }
+                    }
+
                     std::optional<dini::Value> associationValue;
                     for (const auto &operation : operations) {
                         const dini::Value *operationAssociation = nullptr;

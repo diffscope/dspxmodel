@@ -839,6 +839,10 @@ namespace dspx {
                 }
 
                 for (const auto &placementChange : placementChanges) {
+                    if (itemValue(placementChange.oldItem, parent.column()).isNull() &&
+                        itemValue(placementChange.newItem, parent.column()).isNull()) {
+                        continue;
+                    }
                     if (samePlacement(placementChange.oldItem, placementChange.newItem)) {
                         continue;
                     }
@@ -1211,6 +1215,10 @@ namespace dspx {
                 }
 
                 for (const auto &overlapChange : overlapChanges) {
+                    if (itemValue(overlapChange.oldItem, parent.column()).isNull() &&
+                        itemValue(overlapChange.newItem, parent.column()).isNull()) {
+                        continue;
+                    }
                     if (sameOverlapPlacement(overlapChange.oldItem, overlapChange.newItem)) {
                         continue;
                     }
