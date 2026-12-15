@@ -68,7 +68,6 @@ namespace dspx {
         static dini::VariantHandle mixedSingerVariant();
 
     static dini::ColumnHandle noteVibratoPointRelationRoleColumn();
-    static dini::ColumnHandle noteVibratoPointRelationDataColumn();
         static dini::ColumnHandle vibratoPointXColumn();
         static dini::ColumnHandle vibratoPointYColumn();
 

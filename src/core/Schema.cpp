@@ -2528,12 +2528,6 @@ namespace dspx {
                     .nullable = false,
                     .check = [](const dini::Value &value) { const auto v = value.asInt64(); return v >= 0 && v < 2; }
                 });
-                noteVibratoPointRelationDataColumn = relationTableBuilder.addColumn({
-                    .debugName = "data",
-                    .type = dini::ValueType::Binary,
-                    .defaultValue = dini::Value(dini::ByteArray {}),
-                    .nullable = false,
-                });
             }
 
             void buildVibratoPointList() {
@@ -2803,7 +2797,6 @@ namespace dspx {
             dini::VariantHandle mixedSingerVariant;
 
                 dini::ColumnHandle noteVibratoPointRelationRoleColumn;
-                dini::ColumnHandle noteVibratoPointRelationDataColumn;
             dini::ColumnHandle vibratoPointXColumn;
             dini::ColumnHandle vibratoPointYColumn;
 
@@ -3123,9 +3116,6 @@ namespace dspx {
                     return g.noteVibratoPointRelationRoleColumn;
                 }
 
-                dini::ColumnHandle Schema::noteVibratoPointRelationDataColumn() {
-                    return g.noteVibratoPointRelationDataColumn;
-                }
 
     dini::ColumnHandle Schema::vibratoPointXColumn() {
         return g.vibratoPointXColumn;

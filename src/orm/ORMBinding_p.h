@@ -1104,7 +1104,6 @@ namespace dspx {
         const TableBinding &freeValueRelationTableBinding();
         const ListBinding &singerListBinding();
         const ListBinding &vibratoPointDataArrayBinding();
-        const TableBinding &vibratoPointRelationTableBinding();
         const ListBinding &audioDSPListBinding();
 
         void syncAudioDSPColumns(AudioDSP *item, const dini::ItemSnapshot &snapshot, bool notify);

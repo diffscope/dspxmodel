@@ -104,10 +104,6 @@ namespace dspx {
             return result;
         }
 
-        QList<QPointF> pointsFromSnapshot(const dini::ItemSnapshot &snapshot) {
-            return decodePoints(orm::snapshotValue(snapshot, Schema::noteVibratoPointRelationDataColumn()));
-        }
-
         dini::ColumnHandle vibratoDataColumn(VibratoPointDataArray::VibratoPointRole role) {
             return role == VibratoPointDataArray::Amplitude
                 ? Schema::noteVibratoAmplitudeDataColumn()
@@ -270,30 +266,6 @@ namespace dspx {
                 return;
             }
             applyStoredPoints(owner, decodePoints(value));
-        }
-
-        const TableBinding &vibratoPointRelationTableBinding() {
-            static const TableBinding binding {
-                .table = Schema::noteVibratoPointRelationTable(),
-                .columnUpdated = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
-                    if (change.column != Schema::noteVibratoPointRelationDataColumn()) {
-                        return;
-                    }
-                    const auto *eventSnapshot = currentEventSnapshot(model, change.itemId);
-                    if (!eventSnapshot && !getModelEngine(model)->contains(change.itemId)) {
-                        return;
-                    }
-                    const auto snapshot = eventSnapshot ? *eventSnapshot
-                                                        : getModelEngine(model)->read(change.itemId);
-                    const auto associationValue = orm::valueFromHandle(orm::handleFromId(change.itemId));
-                    auto *owner = vibratoPointOwnerFromAssociationValue(model, associationValue);
-                    if (!owner || VibratoPointDataArrayPrivate::get(owner)->suppressNotifications) {
-                        return;
-                    }
-                    applyStoredPoints(owner, pointsFromSnapshot(snapshot));
-                },
-            };
-            return binding;
         }
 
         const ListBinding &vibratoPointDataArrayBinding() {
