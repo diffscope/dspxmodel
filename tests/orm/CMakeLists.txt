@@ -9,3 +9,7 @@ dspxmodel_add_qt_test(tst_orm_properties
 dspxmodel_add_qt_test(tst_orm_signals
     tst_orm_signals.cpp
 )
+
+dspxmodel_add_qt_test(tst_data_array_blob_storage
+    tst_data_array_blob_storage.cpp
+)
