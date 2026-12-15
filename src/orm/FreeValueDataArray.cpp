@@ -2,9 +2,12 @@
 #include "FreeValueDataArray_p.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 #include <functional>
+#include <limits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -54,8 +57,105 @@ namespace dspx {
 
         dini::ColumnValueList freeValueValues(const QVariant &value) {
             dini::ColumnValueList values;
+            values.reserve(2);
             values.push_back({.column = Schema::freeValueValueColumn(), .value = valueFromVariant(value)});
             return values;
+        }
+
+        void writeU32(dini::ByteArray &bytes, std::size_t offset, std::uint32_t value) {
+            bytes[offset] = static_cast<std::uint8_t>(value & 0xffU);
+            bytes[offset + 1] = static_cast<std::uint8_t>((value >> 8U) & 0xffU);
+            bytes[offset + 2] = static_cast<std::uint8_t>((value >> 16U) & 0xffU);
+            bytes[offset + 3] = static_cast<std::uint8_t>((value >> 24U) & 0xffU);
+        }
+
+        std::uint32_t readU32(const dini::ByteArray &bytes, std::size_t offset) {
+            return static_cast<std::uint32_t>(bytes[offset]) |
+                   (static_cast<std::uint32_t>(bytes[offset + 1]) << 8U) |
+                   (static_cast<std::uint32_t>(bytes[offset + 2]) << 16U) |
+                   (static_cast<std::uint32_t>(bytes[offset + 3]) << 24U);
+        }
+
+        dini::ByteArray encodeFreeValues(const QList<QVariant> &values) {
+            const auto count = static_cast<std::size_t>(values.size());
+            const auto maskBytes = (count + 7U) / 8U;
+            dini::ByteArray bytes(8U + count * 4U + maskBytes, 0);
+            const auto encodedCount = static_cast<std::uint64_t>(count);
+            for (int i = 0; i < 8; ++i) {
+                bytes[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((encodedCount >> (i * 8)) & 0xffU);
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto &value = values[static_cast<qsizetype>(i)];
+                writeU32(bytes, 8U + i * 4U, static_cast<std::uint32_t>(value.isValid() ? value.toInt() : 0));
+                if (!value.isValid()) {
+                    bytes[8U + count * 4U + i / 8U] |= static_cast<std::uint8_t>(1U << (i % 8U));
+                }
+            }
+            return bytes;
+        }
+
+        QList<QVariant> decodeFreeValues(const dini::Value &value) {
+            if (value.isNull() || value.type() != dini::ValueType::Binary) {
+                return {};
+            }
+            const auto &bytes = value.asBinary();
+            if (bytes.size() < 8U) {
+                return {};
+            }
+            std::uint64_t count = 0;
+            for (int i = 0; i < 8; ++i) {
+                count |= static_cast<std::uint64_t>(bytes[static_cast<std::size_t>(i)]) << (i * 8);
+            }
+            const auto maskBytes = (count + 7U) / 8U;
+            if (count > static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ||
+                bytes.size() != 8U + static_cast<std::size_t>(count) * 4U + maskBytes) {
+                return {};
+            }
+            QList<QVariant> result;
+            result.reserve(static_cast<qsizetype>(count));
+            for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+                const bool isNull = (bytes[8U + static_cast<std::size_t>(count) * 4U + i / 8U] &
+                                     static_cast<std::uint8_t>(1U << (i % 8U))) != 0;
+                result.append(isNull ? QVariant()
+                                     : QVariant(static_cast<int>(readU32(bytes, 8U + i * 4U))));
+            }
+            return result;
+        }
+
+        QList<QVariant> freeValuesFromSnapshot(const dini::ItemSnapshot &snapshot) {
+            return decodeFreeValues(orm::snapshotValue(snapshot, Schema::freeValueRelationDataColumn()));
+        }
+
+        void applyStoredFreeValues(FreeValueDataArray *owner, const QList<QVariant> &newItems) {
+            auto *ownerData = FreeValueDataArrayPrivate::get(owner);
+            const auto &oldItems = ownerData->items;
+            std::size_t prefix = 0;
+            while (prefix < static_cast<std::size_t>(oldItems.size()) &&
+                   prefix < static_cast<std::size_t>(newItems.size()) &&
+                   oldItems[static_cast<qsizetype>(prefix)] == newItems[static_cast<qsizetype>(prefix)]) {
+                ++prefix;
+            }
+            std::size_t suffix = 0;
+            const auto oldCount = static_cast<std::size_t>(oldItems.size());
+            const auto newCount = static_cast<std::size_t>(newItems.size());
+            while (suffix < oldCount - prefix && suffix < newCount - prefix &&
+                   oldItems[static_cast<qsizetype>(oldCount - suffix - 1)] ==
+                       newItems[static_cast<qsizetype>(newCount - suffix - 1)]) {
+                ++suffix;
+            }
+            const auto removedCount = oldCount - prefix - suffix;
+            QList<QVariant> insertedValues;
+            for (std::size_t i = prefix; i < newCount - suffix; ++i) {
+                insertedValues.append(newItems[static_cast<qsizetype>(i)]);
+            }
+            if (removedCount == 0 && insertedValues.isEmpty()) {
+                return;
+            }
+            const auto index = static_cast<int>(prefix);
+            const auto removed = static_cast<int>(removedCount);
+            emit owner->aboutToSplice(index, removed, insertedValues);
+            ownerData->applySplice(index, removed, insertedValues, true);
+            emit owner->spliced(index, removed, insertedValues);
         }
 
         struct DataArrayChangeGroup {
@@ -141,6 +241,30 @@ namespace dspx {
     }
 
     namespace orm {
+
+        const TableBinding &freeValueRelationTableBinding() {
+            static const TableBinding binding {
+                .table = Schema::parameterFreeValueRelation(),
+                .columnUpdated = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
+                    if (change.column != Schema::freeValueRelationDataColumn()) {
+                        return;
+                    }
+                    const auto *eventSnapshot = currentEventSnapshot(model, change.itemId);
+                    if (!eventSnapshot && !getModelEngine(model)->contains(change.itemId)) {
+                        return;
+                    }
+                    const auto snapshot = eventSnapshot ? *eventSnapshot
+                                                        : getModelEngine(model)->read(change.itemId);
+                    const auto associationValue = orm::valueFromHandle(orm::handleFromId(change.itemId));
+                    auto *owner = freeValueOwnerFromAssociationValue(model, associationValue);
+                    if (!owner || FreeValueDataArrayPrivate::get(owner)->suppressNotifications) {
+                        return;
+                    }
+                    applyStoredFreeValues(owner, freeValuesFromSnapshot(snapshot));
+                },
+            };
+            return binding;
+        }
 
         const ListBinding &freeValueDataArrayBinding() {
             static const ListBinding binding = makeDataArrayListBinding<FreeValueDataArray, QVariant>({
@@ -301,7 +425,11 @@ namespace dspx {
         if (role != FreeValueDataArray::Original) {
             const auto relation = relationHandle();
             auto *modelData = ModelPrivate::get(parameter->model());
-            items = relation ? variantsFromView(modelData->engine->query(Schema::freeValueList(), freeValueQuery(relation))) : QList<QVariant> {};
+            if (relation && modelData->engine->contains(orm::idFromHandle(relation))) {
+                items = freeValuesFromSnapshot(modelData->engine->read(orm::idFromHandle(relation)));
+            } else {
+                items = {};
+            }
         }
         const auto newSize = static_cast<int>(items.size());
         const bool sizeChanged = size != newSize;
@@ -406,54 +534,44 @@ namespace dspx {
             return false;
         }
 
-        auto *transaction = ModelPrivate::get(parameter()->model())->requireTransaction();
+        ModelPrivate::get(parameter()->model())->requireTransaction();
         emit aboutToSplice(index, length, values);
+        QList<QVariant> newItems = d->items;
+        const auto insertedCount = values.size();
+        if (insertedCount < length) {
+            newItems.remove(index + insertedCount, length - insertedCount);
+        } else if (insertedCount > length) {
+            const auto oldSize = newItems.size();
+            newItems.resize(oldSize + insertedCount - length);
+            std::ranges::move_backward(newItems.begin() + index + length,
+                                       newItems.begin() + oldSize,
+                                       newItems.end());
+        }
+        if (insertedCount > 0) {
+            std::ranges::copy_n(values.cbegin(), insertedCount, newItems.begin() + index);
+        }
+        auto encoded = encodeFreeValues(newItems);
+        auto *modelData = ModelPrivate::get(parameter()->model());
+        const auto relationId = orm::idFromHandle(orm::handleFromValue(associationValue));
         d->suppressNotifications = true;
-        try {
-            const auto list = Schema::freeValueList();
-            const auto oldSize = static_cast<std::size_t>(d->size);
-            const auto spliceIndex = static_cast<std::size_t>(index);
-            const auto removedCount = static_cast<std::size_t>(length);
-            const auto insertedCount = static_cast<std::size_t>(values.size());
-            const auto suffixCount = oldSize - spliceIndex - removedCount;
-
-            if (removedCount > 0 && suffixCount > 0) {
-                transaction->rotate(list,
-                                    associationValue,
-                                    dini::ListRotation {
-                                        .startIndex = spliceIndex,
-                                        .count = removedCount + suffixCount,
-                                        .offset = static_cast<std::ptrdiff_t>(removedCount),
-                                    });
+        if (!(length == 0 && values.isEmpty())) {
+            try {
+                modelData->update(orm::handleFromId(relationId),
+                                  Schema::freeValueRelationDataColumn(),
+                                  dini::Value(std::move(encoded)));
+            } catch (...) {
+                d->suppressNotifications = false;
+                throw;
             }
-            if (removedCount > 0) {
-                transaction->removeAt(list, associationValue, oldSize - removedCount, removedCount);
-            }
-            if (insertedCount > 0) {
-                std::vector<dini::ListInsertItem> insertedItems(insertedCount);
-                std::ranges::transform(values, insertedItems.begin(), [](const QVariant &value) {
-                    return dini::ListInsertItem {.values = freeValueValues(value)};
-                });
-                transaction->insert(list,
-                                    associationValue,
-                                    oldSize - removedCount,
-                                    std::move(insertedItems));
-            }
-            if (insertedCount > 0 && suffixCount > 0) {
-                transaction->rotate(list,
-                                    associationValue,
-                                    dini::ListRotation {
-                                        .startIndex = spliceIndex,
-                                        .count = suffixCount + insertedCount,
-                                        .offset = static_cast<std::ptrdiff_t>(suffixCount),
-                                    });
-            }
-        } catch (...) {
-            d->suppressNotifications = false;
-            throw;
         }
         d->suppressNotifications = false;
-        d->applySplice(index, length, values, true);
+        const auto oldSize = d->size;
+        d->items = std::move(newItems);
+        d->size = d->items.size();
+        if (oldSize != d->size) {
+            emit sizeChanged(d->size);
+        }
+        emit itemsChanged();
         emit spliced(index, length, values);
         return true;
     }
@@ -473,7 +591,28 @@ namespace dspx {
         if (associationValue.isNull()) {
             return false;
         }
-        ModelPrivate::get(parameter()->model())->rotate(Schema::freeValueList(), associationValue, leftIndex, middleIndex, rightIndex);
+        auto *modelData = ModelPrivate::get(parameter()->model());
+        modelData->requireTransaction();
+        QList<QVariant> newItems = d->items;
+        std::rotate(newItems.begin() + leftIndex,
+                    newItems.begin() + middleIndex,
+                    newItems.begin() + rightIndex);
+        auto encoded = encodeFreeValues(newItems);
+        const auto relationId = orm::idFromHandle(orm::handleFromValue(associationValue));
+        d->suppressNotifications = true;
+        try {
+            modelData->update(orm::handleFromId(relationId),
+                              Schema::freeValueRelationDataColumn(),
+                              dini::Value(std::move(encoded)));
+        } catch (...) {
+            d->suppressNotifications = false;
+            throw;
+        }
+        d->suppressNotifications = false;
+        emit aboutToRotate(leftIndex, middleIndex, rightIndex);
+        d->items = std::move(newItems);
+        emit itemsChanged();
+        emit rotated(leftIndex, middleIndex, rightIndex);
         return true;
     }
 

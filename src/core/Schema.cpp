@@ -2480,6 +2480,12 @@ namespace dspx {
                     .nullable = false,
                     .check = [](const dini::Value &value) { const auto v = value.asInt64(); return v >= 0 && v < 2; }
                 });
+                noteVibratoPointRelationDataColumn = relationTableBuilder.addColumn({
+                    .debugName = "data",
+                    .type = dini::ValueType::Binary,
+                    .defaultValue = dini::Value(dini::ByteArray {}),
+                    .nullable = false,
+                });
                 addBeforeCommitHook(relationTableBuilder, RequiredRoleRowsHook(noteTable,
                                                                                noteVibratoPointRelationTable,
                                                                                noteVibratoPointRelationParent,
@@ -2599,6 +2605,12 @@ namespace dspx {
                     .index = dini::IndexKind::Unique,
                     .nullable = false,
                     .check = [](const dini::Value &value) { const auto v = value.asInt64(); return v > 0 && v < 3; }
+                });
+                freeValueRelationDataColumn = relationTableBuilder.addColumn({
+                    .debugName = "data",
+                    .type = dini::ValueType::Binary,
+                    .defaultValue = dini::Value(dini::ByteArray {}),
+                    .nullable = false,
                 });
                 addBeforeCommitHook(relationTableBuilder, RequiredRoleRowsHook(parameterTable,
                                                                                parameterFreeValueRelation,
@@ -2752,7 +2764,8 @@ namespace dspx {
             dini::VariantHandle singleSingerVariant;
             dini::VariantHandle mixedSingerVariant;
 
-            dini::ColumnHandle noteVibratoPointRelationRoleColumn;
+                dini::ColumnHandle noteVibratoPointRelationRoleColumn;
+                dini::ColumnHandle noteVibratoPointRelationDataColumn;
             dini::ColumnHandle vibratoPointXColumn;
             dini::ColumnHandle vibratoPointYColumn;
 
@@ -2832,7 +2845,8 @@ namespace dspx {
             dini::ColumnHandle dynamicMixingAnchorPreviousItemColumn;
             dini::ColumnHandle dynamicMixingAnchorNextItemColumn;
 
-            dini::ColumnHandle freeValueRelationRoleColumn;
+                dini::ColumnHandle freeValueRelationRoleColumn;
+                dini::ColumnHandle freeValueRelationDataColumn;
             dini::ColumnHandle freeValueValueColumn;
 
             dini::ColumnHandle parameterAnchorNodeRelationRoleColumn;
@@ -3065,9 +3079,13 @@ namespace dspx {
         return g.mixedSingerVariant;
     }
 
-    dini::ColumnHandle Schema::noteVibratoPointRelationRoleColumn() {
-        return g.noteVibratoPointRelationRoleColumn;
-    }
+                dini::ColumnHandle Schema::noteVibratoPointRelationRoleColumn() {
+                    return g.noteVibratoPointRelationRoleColumn;
+                }
+
+                dini::ColumnHandle Schema::noteVibratoPointRelationDataColumn() {
+                    return g.noteVibratoPointRelationDataColumn;
+                }
 
     dini::ColumnHandle Schema::vibratoPointXColumn() {
         return g.vibratoPointXColumn;
@@ -3153,9 +3171,13 @@ namespace dspx {
         return g.dynamicMixingAnchorNextItemColumn;
     }
 
-    dini::ColumnHandle Schema::freeValueRelationRoleColumn() {
-        return g.freeValueRelationRoleColumn;
-    }
+                dini::ColumnHandle Schema::freeValueRelationRoleColumn() {
+                    return g.freeValueRelationRoleColumn;
+                }
+
+                dini::ColumnHandle Schema::freeValueRelationDataColumn() {
+                    return g.freeValueRelationDataColumn;
+                }
 
     dini::ColumnHandle Schema::freeValueValueColumn() {
         return g.freeValueValueColumn;

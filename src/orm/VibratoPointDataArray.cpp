@@ -2,9 +2,12 @@
 #include "VibratoPointDataArray_p.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
+#include <limits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -45,9 +48,95 @@ namespace dspx {
 
         dini::ColumnValueList pointValues(const QPointF &point) {
             dini::ColumnValueList values;
+            values.reserve(3);
             values.push_back({.column = Schema::vibratoPointXColumn(), .value = dini::Value(point.x())});
             values.push_back({.column = Schema::vibratoPointYColumn(), .value = dini::Value(point.y())});
             return values;
+        }
+
+        void writeU64(dini::ByteArray &bytes, std::size_t offset, std::uint64_t value) {
+            for (int i = 0; i < 8; ++i) {
+                bytes[offset + static_cast<std::size_t>(i)] =
+                    static_cast<std::uint8_t>((value >> (i * 8)) & 0xffU);
+            }
+        }
+
+        std::uint64_t readU64(const dini::ByteArray &bytes, std::size_t offset) {
+            std::uint64_t value = 0;
+            for (int i = 0; i < 8; ++i) {
+                value |= static_cast<std::uint64_t>(bytes[offset + static_cast<std::size_t>(i)]) << (i * 8);
+            }
+            return value;
+        }
+
+        dini::ByteArray encodePoints(const QList<QPointF> &values) {
+            const auto count = static_cast<std::size_t>(values.size());
+            dini::ByteArray bytes(8U + count * 16U, 0);
+            writeU64(bytes, 0, static_cast<std::uint64_t>(count));
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto &point = values[static_cast<qsizetype>(i)];
+                writeU64(bytes, 8U + i * 16U, std::bit_cast<std::uint64_t>(static_cast<double>(point.x())));
+                writeU64(bytes, 8U + i * 16U + 8U, std::bit_cast<std::uint64_t>(static_cast<double>(point.y())));
+            }
+            return bytes;
+        }
+
+        QList<QPointF> decodePoints(const dini::Value &value) {
+            if (value.isNull() || value.type() != dini::ValueType::Binary) {
+                return {};
+            }
+            const auto &bytes = value.asBinary();
+            if (bytes.size() < 8U) {
+                return {};
+            }
+            const auto count = readU64(bytes, 0);
+            if (count > static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ||
+                bytes.size() != 8U + static_cast<std::size_t>(count) * 16U) {
+                return {};
+            }
+            QList<QPointF> result;
+            result.reserve(static_cast<qsizetype>(count));
+            for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+                const auto x = std::bit_cast<double>(readU64(bytes, 8U + i * 16U));
+                const auto y = std::bit_cast<double>(readU64(bytes, 8U + i * 16U + 8U));
+                result.append(QPointF(x, y));
+            }
+            return result;
+        }
+
+        QList<QPointF> pointsFromSnapshot(const dini::ItemSnapshot &snapshot) {
+            return decodePoints(orm::snapshotValue(snapshot, Schema::noteVibratoPointRelationDataColumn()));
+        }
+
+        void applyStoredPoints(VibratoPointDataArray *owner, const QList<QPointF> &newItems) {
+            auto *ownerData = VibratoPointDataArrayPrivate::get(owner);
+            const auto &oldItems = ownerData->items;
+            std::size_t prefix = 0;
+            const auto oldCount = static_cast<std::size_t>(oldItems.size());
+            const auto newCount = static_cast<std::size_t>(newItems.size());
+            while (prefix < oldCount && prefix < newCount &&
+                   oldItems[static_cast<qsizetype>(prefix)] == newItems[static_cast<qsizetype>(prefix)]) {
+                ++prefix;
+            }
+            std::size_t suffix = 0;
+            while (suffix < oldCount - prefix && suffix < newCount - prefix &&
+                   oldItems[static_cast<qsizetype>(oldCount - suffix - 1)] ==
+                       newItems[static_cast<qsizetype>(newCount - suffix - 1)]) {
+                ++suffix;
+            }
+            const auto removedCount = oldCount - prefix - suffix;
+            QList<QPointF> insertedValues;
+            for (std::size_t i = prefix; i < newCount - suffix; ++i) {
+                insertedValues.append(newItems[static_cast<qsizetype>(i)]);
+            }
+            if (removedCount == 0 && insertedValues.isEmpty()) {
+                return;
+            }
+            const auto index = static_cast<int>(prefix);
+            const auto removed = static_cast<int>(removedCount);
+            emit owner->aboutToSplice(index, removed, insertedValues);
+            ownerData->applySplice(index, removed, insertedValues, true);
+            emit owner->spliced(index, removed, insertedValues);
         }
 
         struct DataArrayChangeGroup {
@@ -133,6 +222,30 @@ namespace dspx {
     }
 
     namespace orm {
+
+        const TableBinding &vibratoPointRelationTableBinding() {
+            static const TableBinding binding {
+                .table = Schema::noteVibratoPointRelationTable(),
+                .columnUpdated = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
+                    if (change.column != Schema::noteVibratoPointRelationDataColumn()) {
+                        return;
+                    }
+                    const auto *eventSnapshot = currentEventSnapshot(model, change.itemId);
+                    if (!eventSnapshot && !getModelEngine(model)->contains(change.itemId)) {
+                        return;
+                    }
+                    const auto snapshot = eventSnapshot ? *eventSnapshot
+                                                        : getModelEngine(model)->read(change.itemId);
+                    const auto associationValue = orm::valueFromHandle(orm::handleFromId(change.itemId));
+                    auto *owner = vibratoPointOwnerFromAssociationValue(model, associationValue);
+                    if (!owner || VibratoPointDataArrayPrivate::get(owner)->suppressNotifications) {
+                        return;
+                    }
+                    applyStoredPoints(owner, pointsFromSnapshot(snapshot));
+                },
+            };
+            return binding;
+        }
 
         const ListBinding &vibratoPointDataArrayBinding() {
             static const ListBinding binding = makeDataArrayListBinding<VibratoPointDataArray, QPointF>({
@@ -291,7 +404,11 @@ namespace dspx {
         Q_Q(VibratoPointDataArray);
         const auto relation = relationHandle();
         auto *modelData = ModelPrivate::get(note->model());
-        items = relation ? pointsFromView(modelData->engine->query(Schema::vibratoPointList(), vibratoPointQuery(relation))) : QList<QPointF> {};
+        if (relation && modelData->engine->contains(orm::idFromHandle(relation))) {
+            items = pointsFromSnapshot(modelData->engine->read(orm::idFromHandle(relation)));
+        } else {
+            items = {};
+        }
         const auto newSize = static_cast<int>(items.size());
         const bool sizeChanged = size != newSize;
         size = newSize;
@@ -384,54 +501,44 @@ namespace dspx {
             return false;
         }
 
-        auto *transaction = ModelPrivate::get(note()->model())->requireTransaction();
+        auto *modelData = ModelPrivate::get(note()->model());
+        modelData->requireTransaction();
         emit aboutToSplice(index, length, values);
+        QList<QPointF> newItems = d->items;
+        const auto insertedCount = values.size();
+        if (insertedCount < length) {
+            newItems.remove(index + insertedCount, length - insertedCount);
+        } else if (insertedCount > length) {
+            const auto oldSize = newItems.size();
+            newItems.resize(oldSize + insertedCount - length);
+            std::ranges::move_backward(newItems.begin() + index + length,
+                                       newItems.begin() + oldSize,
+                                       newItems.end());
+        }
+        if (insertedCount > 0) {
+            std::ranges::copy_n(values.cbegin(), insertedCount, newItems.begin() + index);
+        }
+        auto encoded = encodePoints(newItems);
+        const auto relationId = orm::idFromHandle(orm::handleFromValue(associationValue));
         d->suppressNotifications = true;
-        try {
-            const auto list = Schema::vibratoPointList();
-            const auto oldSize = static_cast<std::size_t>(d->size);
-            const auto spliceIndex = static_cast<std::size_t>(index);
-            const auto removedCount = static_cast<std::size_t>(length);
-            const auto insertedCount = static_cast<std::size_t>(values.size());
-            const auto suffixCount = oldSize - spliceIndex - removedCount;
-
-            if (removedCount > 0 && suffixCount > 0) {
-                transaction->rotate(list,
-                                    associationValue,
-                                    dini::ListRotation {
-                                        .startIndex = spliceIndex,
-                                        .count = removedCount + suffixCount,
-                                        .offset = static_cast<std::ptrdiff_t>(removedCount),
-                                    });
+        if (!(length == 0 && values.isEmpty())) {
+            try {
+                modelData->update(orm::handleFromId(relationId),
+                                  Schema::noteVibratoPointRelationDataColumn(),
+                                  dini::Value(std::move(encoded)));
+            } catch (...) {
+                d->suppressNotifications = false;
+                throw;
             }
-            if (removedCount > 0) {
-                transaction->removeAt(list, associationValue, oldSize - removedCount, removedCount);
-            }
-            if (insertedCount > 0) {
-                std::vector<dini::ListInsertItem> insertedItems(insertedCount);
-                std::ranges::transform(values, insertedItems.begin(), [](const QPointF &value) {
-                    return dini::ListInsertItem {.values = pointValues(value)};
-                });
-                transaction->insert(list,
-                                    associationValue,
-                                    oldSize - removedCount,
-                                    std::move(insertedItems));
-            }
-            if (insertedCount > 0 && suffixCount > 0) {
-                transaction->rotate(list,
-                                    associationValue,
-                                    dini::ListRotation {
-                                        .startIndex = spliceIndex,
-                                        .count = suffixCount + insertedCount,
-                                        .offset = static_cast<std::ptrdiff_t>(suffixCount),
-                                    });
-            }
-        } catch (...) {
-            d->suppressNotifications = false;
-            throw;
         }
         d->suppressNotifications = false;
-        d->applySplice(index, length, values, true);
+        const auto oldSize = d->size;
+        d->items = std::move(newItems);
+        d->size = d->items.size();
+        if (oldSize != d->size) {
+            emit sizeChanged(d->size);
+        }
+        emit itemsChanged();
         emit spliced(index, length, values);
         return true;
     }
@@ -445,7 +552,28 @@ namespace dspx {
         if (associationValue.isNull()) {
             return false;
         }
-        ModelPrivate::get(note()->model())->rotate(Schema::vibratoPointList(), associationValue, leftIndex, middleIndex, rightIndex);
+        auto *modelData = ModelPrivate::get(note()->model());
+        modelData->requireTransaction();
+        QList<QPointF> newItems = d->items;
+        std::rotate(newItems.begin() + leftIndex,
+                    newItems.begin() + middleIndex,
+                    newItems.begin() + rightIndex);
+        auto encoded = encodePoints(newItems);
+        const auto relationId = orm::idFromHandle(orm::handleFromValue(associationValue));
+        d->suppressNotifications = true;
+        try {
+            modelData->update(orm::handleFromId(relationId),
+                              Schema::noteVibratoPointRelationDataColumn(),
+                              dini::Value(std::move(encoded)));
+        } catch (...) {
+            d->suppressNotifications = false;
+            throw;
+        }
+        d->suppressNotifications = false;
+        emit aboutToRotate(leftIndex, middleIndex, rightIndex);
+        d->items = std::move(newItems);
+        emit itemsChanged();
+        emit rotated(leftIndex, middleIndex, rightIndex);
         return true;
     }
 

@@ -67,7 +67,8 @@ namespace dspx {
         static dini::VariantHandle singleSingerVariant();
         static dini::VariantHandle mixedSingerVariant();
 
-        static dini::ColumnHandle noteVibratoPointRelationRoleColumn();
+    static dini::ColumnHandle noteVibratoPointRelationRoleColumn();
+    static dini::ColumnHandle noteVibratoPointRelationDataColumn();
         static dini::ColumnHandle vibratoPointXColumn();
         static dini::ColumnHandle vibratoPointYColumn();
 
@@ -92,7 +93,8 @@ namespace dspx {
         static dini::ColumnHandle dynamicMixingAnchorPreviousItemColumn();
         static dini::ColumnHandle dynamicMixingAnchorNextItemColumn();
 
-        static dini::ColumnHandle freeValueRelationRoleColumn();
+    static dini::ColumnHandle freeValueRelationRoleColumn();
+    static dini::ColumnHandle freeValueRelationDataColumn();
         static dini::ColumnHandle freeValueValueColumn();
 
         static dini::ColumnHandle labelPositionColumn();
