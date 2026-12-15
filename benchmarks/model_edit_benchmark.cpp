@@ -208,6 +208,28 @@ void BM_RemoveAllNotes(benchmark::State &state) {
 
 BENCHMARK(BM_RemoveAllNotes)->Apply(removeNoteCounts);
 
+void BM_RemoveAllNotesWithUndoRedo(benchmark::State &state) {
+    const auto noteCount = static_cast<int>(state.range(0));
+    const auto generatedNotes = generateNotes(noteCount);
+    for (auto _ : state) {
+        state.PauseTiming();
+        Document document;
+        Model model(&document);
+        auto *clip = createSingingClipWithNotes(document, model, generatedNotes);
+        state.ResumeTiming();
+
+        removeAllNotes(document, clip);
+        document.engine()->undo();
+        document.engine()->redo();
+
+        benchmark::DoNotOptimize(clip->notes()->size());
+        benchmark::ClobberMemory();
+    }
+    state.SetItemsProcessed(state.iterations() * noteCount);
+}
+
+BENCHMARK(BM_RemoveAllNotesWithUndoRedo)->Apply(removeNoteCounts);
+
 void createTracks(Document &document, Model &model, int trackCount) {
     withTransaction(document, [&] {
         for (int i = 0; i < trackCount; ++i) {
