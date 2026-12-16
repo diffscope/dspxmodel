@@ -779,6 +779,26 @@ namespace dspx {
             };
         }
 
+        bool sequenceOwnerIsRemoved(const dini::CascadeRemovedChange &change, const dini::ColumnHandle &parentColumn) {
+            // Cascade members have their immediate composition parent in the same removal.
+            // An entire sequence disappears when that parent is also its owner.
+            return change.item.parentId && itemValue(change.item, parentColumn) == itemIdValue(change.item.parentId);
+        }
+
+        std::set<dini::ItemId> removedItemsInSurvivingSequences(const dini::ChangeSet &changeSet,
+                                                               const dini::ColumnHandle &parentColumn) {
+            std::set<dini::ItemId> removedIds;
+            for (const auto &change : changeSet.operations()) {
+                if (const auto *removed = std::get_if<dini::ItemRemovedChange>(&change.payload())) {
+                    removedIds.insert(removed->item.id);
+                } else if (const auto *cascade = std::get_if<dini::CascadeRemovedChange>(&change.payload());
+                           cascade && !sequenceOwnerIsRemoved(*cascade, parentColumn)) {
+                    removedIds.insert(cascade->item.id);
+                }
+            }
+            return removedIds;
+        }
+
         struct OrderedLinkHook {
             struct PlacementChange {
                 dini::ItemSnapshot oldItem;
@@ -806,14 +826,7 @@ namespace dspx {
                     return;
                 }
 
-                std::set<dini::ItemId> removedIds;
-                for (const auto &change : changeSet.operations()) {
-                    if (change.kind() == dini::ChangeOperationKind::ItemRemoved) {
-                        removedIds.insert(std::get<dini::ItemRemovedChange>(change.payload()).item.id);
-                    } else if (change.kind() == dini::ChangeOperationKind::CascadeRemoved) {
-                        removedIds.insert(std::get<dini::CascadeRemovedChange>(change.payload()).item.id);
-                    }
-                }
+                const auto removedIds = removedItemsInSurvivingSequences(changeSet, parent.column());
 
                 std::vector<PlacementChange> placementChanges;
                 std::vector<dini::ItemId> parentUpdateIds;
@@ -835,7 +848,9 @@ namespace dspx {
                         detach(ctx, removed.item, removedIds);
                     } else if (change.kind() == dini::ChangeOperationKind::CascadeRemoved) {
                         const auto &removed = std::get<dini::CascadeRemovedChange>(change.payload());
-                        detach(ctx, removed.item, removedIds);
+                        if (removedIds.contains(removed.item.id)) {
+                            detach(ctx, removed.item, removedIds);
+                        }
                     } else if (change.kind() == dini::ChangeOperationKind::ColumnUpdated) {
                         const auto &updated = std::get<dini::ColumnUpdatedChange>(change.payload());
                         if (isLinkColumn(updated.column)) {
@@ -1198,14 +1213,7 @@ namespace dspx {
                     return;
                 }
 
-                std::set<dini::ItemId> removedIds;
-                for (const auto &change : changeSet.operations()) {
-                    if (change.kind() == dini::ChangeOperationKind::ItemRemoved) {
-                        removedIds.insert(std::get<dini::ItemRemovedChange>(change.payload()).item.id);
-                    } else if (change.kind() == dini::ChangeOperationKind::CascadeRemoved) {
-                        removedIds.insert(std::get<dini::CascadeRemovedChange>(change.payload()).item.id);
-                    }
-                }
+                const auto removedIds = removedItemsInSurvivingSequences(changeSet, parent.column());
 
                 std::vector<OverlapChange> overlapChanges;
                 std::vector<dini::ItemId> parentUpdateIds;
@@ -1226,7 +1234,9 @@ namespace dspx {
                         refreshRemovedItem(ctx, removed.item, removedIds);
                     } else if (change.kind() == dini::ChangeOperationKind::CascadeRemoved) {
                         const auto &removed = std::get<dini::CascadeRemovedChange>(change.payload());
-                        refreshRemovedItem(ctx, removed.item, removedIds);
+                        if (removedIds.contains(removed.item.id)) {
+                            refreshRemovedItem(ctx, removed.item, removedIds);
+                        }
                     } else if (change.kind() == dini::ChangeOperationKind::ColumnUpdated) {
                         const auto &updated = std::get<dini::ColumnUpdatedChange>(change.payload());
                         if (updated.column == overlapCountColumn) {

@@ -19,6 +19,7 @@
 #include <dspxmodelORM/Note.h>
 #include <dspxmodelORM/NoteSequence.h>
 #include <dspxmodelORM/Parameter.h>
+#include <dspxmodelORM/ParameterMap.h>
 #include <dspxmodelORM/SingingClip.h>
 #include <dspxmodelORM/SingerList.h>
 #include <dspxmodelORM/SingleSinger.h>
@@ -39,6 +40,7 @@ private slots:
     void trackListSignals();
     void undoDestroyedIndexedListItemsRestoresOwnerState();
     void noteSequenceSignals();
+    void destroyAttachedItemsRestoresSurvivorLinksAndCascadeOnUndo();
     void clipSequenceCountSignalsAndStorageUpdates();
     void clipSequenceCountsSurviveUndoRedoCascadeAndRestore();
     void clipSequenceCountsSurviveTrackInsertionUndoRedo();
@@ -275,6 +277,108 @@ void OrmSignalsTest::noteSequenceSignals() {
         QCOMPARE(removedSpy.count(), 1);
         QCOMPARE(sizeSpy.count(), 2);
     });
+}
+
+void OrmSignalsTest::destroyAttachedItemsRestoresSurvivorLinksAndCascadeOnUndo() {
+    OrmTestContext context;
+    SingingClip *clip = nullptr;
+    Note *first = nullptr;
+    Note *middle = nullptr;
+    Note *last = nullptr;
+    Parameter *parameter = nullptr;
+    context.withTransaction([&] {
+        auto *track = context.model.createTrack();
+        QVERIFY(context.model.tracks()->insertItem(0, track));
+        clip = context.model.createSingingClip();
+        QVERIFY(track->clips()->insertItem(clip));
+        first = context.model.createNote();
+        middle = context.model.createNote();
+        last = context.model.createNote();
+        first->setPosition(0);
+        middle->setPosition(60);
+        last->setPosition(120);
+        for (auto *note : {first, middle, last}) {
+            note->setLength(90);
+            QVERIFY(clip->notes()->insertItem(note));
+        }
+        parameter = context.model.createParameter();
+        QVERIFY(clip->parameters()->insertItem(QStringLiteral("pitch"), parameter));
+        for (int x : {0, 30, 60}) {
+            auto *node = context.model.createAnchorNode();
+            node->setX(x);
+            QVERIFY(parameter->anchorEdited()->insertItem(node));
+        }
+    });
+    auto *engine = context.document.engine();
+    engine->clearUndoHistory();
+    const auto clipHandle = clip->handle();
+    const auto middleHandle = middle->handle();
+    const auto parameterHandle = parameter->handle();
+    auto *clips = clip->clipSequence();
+    QVERIFY(first->overlapped());
+    QVERIFY(last->overlapped());
+    QSignalSpy noteAboutToRemove(clip->notes(), &NoteSequence::itemAboutToRemove);
+    QSignalSpy noteRemoved(clip->notes(), &NoteSequence::itemRemoved);
+    context.withTransaction([&] { QVERIFY(context.model.destroyItem(middle)); });
+    QCOMPARE(noteAboutToRemove.count(), 1);
+    QCOMPARE(noteRemoved.count(), 1);
+    QCOMPARE(clip->notes()->size(), 2);
+    QCOMPARE(first->nextItem(), last);
+    QCOMPARE(last->previousItem(), first);
+    QVERIFY(!first->overlapped());
+    QVERIFY(!last->overlapped());
+
+    engine->undo();
+    auto *restoredMiddle = context.model.find<Note>(middleHandle);
+    QVERIFY(restoredMiddle);
+    QCOMPARE(clip->notes()->size(), 3);
+    QCOMPARE(first->nextItem(), restoredMiddle);
+    QCOMPARE(last->previousItem(), restoredMiddle);
+    QVERIFY(first->overlapped());
+    QVERIFY(last->overlapped());
+
+    auto *anchorSequence = parameter->anchorEdited();
+    auto *middleAnchor = anchorSequence->firstItem()->nextItem();
+    QVERIFY(middleAnchor);
+    int anchorsRemoved = 0;
+    QObject listener;
+    connect(anchorSequence, &AnchorNodeSequence::itemRemoved, &listener, [&] { ++anchorsRemoved; });
+    context.withTransaction([&] { QVERIFY(context.model.destroyItem(middleAnchor)); });
+    QCOMPARE(anchorsRemoved, 1);
+    QCOMPARE(anchorSequence->size(), 2);
+    QCOMPARE(anchorSequence->firstItem()->nextItem(), anchorSequence->lastItem());
+    engine->undo();
+    QCOMPARE(anchorSequence->size(), 3);
+    QCOMPARE(anchorSequence->firstItem()->nextItem()->x(), 30);
+
+    int clipsRemoved = 0;
+    connect(clips, &ClipSequence::itemRemoved, &listener, [&] { ++clipsRemoved; });
+    context.withTransaction([&] { QVERIFY(context.model.destroyItem(clip)); });
+    QCOMPARE(clipsRemoved, 1);
+    QCOMPARE(clips->size(), 0);
+    QCOMPARE(clips->singingClipCount(), 0);
+    QVERIFY(!context.model.find<Parameter>(parameterHandle));
+
+    engine->undo();
+    auto *restoredClip = context.model.find<SingingClip>(clipHandle);
+    QVERIFY(restoredClip);
+    QCOMPARE(clips->singingClipCount(), 1);
+    auto *restoredNotes = restoredClip->notes();
+    QCOMPARE(restoredNotes->size(), 3);
+    QCOMPARE(restoredNotes->firstItem()->nextItem()->handle(), middleHandle);
+    QCOMPARE(restoredNotes->lastItem()->previousItem()->handle(), middleHandle);
+    QVERIFY(restoredNotes->firstItem()->overlapped());
+    QVERIFY(restoredNotes->lastItem()->overlapped());
+    auto *restoredParameter = context.model.find<Parameter>(parameterHandle);
+    QVERIFY(restoredParameter);
+    auto *anchors = restoredParameter->anchorEdited();
+    QCOMPARE(anchors->size(), 3);
+    QCOMPARE(anchors->firstItem()->nextItem()->x(), 30);
+    QCOMPARE(anchors->lastItem()->previousItem()->x(), 30);
+
+    engine->redo();
+    QCOMPARE(clips->size(), 0);
+    QCOMPARE(clips->singingClipCount(), 0);
 }
 
 void OrmSignalsTest::clipSequenceCountSignalsAndStorageUpdates() {

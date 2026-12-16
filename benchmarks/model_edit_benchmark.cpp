@@ -15,7 +15,11 @@
 #include <dini/engine.h>
 #include <dini/transaction.h>
 
+#include <opendspx/param.h>
+
 #include <dspxmodelCore/Document.h>
+#include <dspxmodelORM/AnchorNode.h>
+#include <dspxmodelORM/AnchorNodeSequence.h>
 #include <dspxmodelORM/ClipSequence.h>
 #include <dspxmodelORM/FreeValueDataArray.h>
 #include <dspxmodelORM/Model.h>
@@ -635,6 +639,116 @@ void BM_RemoveAndDestroySingingClipWithFreeEditedPitchValuesWithUndoRedo(benchma
 }
 
 BENCHMARK(BM_RemoveAndDestroySingingClipWithFreeEditedPitchValuesWithUndoRedo)->Apply(addFreeEditedPitchValueCounts);
+
+opendspx::Param generateAnchorGroup(int count) {
+    opendspx::Param source;
+    if (count == 0) {
+        return source;
+    }
+    std::vector<opendspx::AnchorNode> nodes;
+    nodes.reserve(count);
+    using Interpolation = opendspx::AnchorNode::Interpolation;
+    for (int i = 0; i < count; ++i) {
+        nodes.push_back({.interp = i + 1 == count ? Interpolation::None : Interpolation::Linear,
+                         .x = 5 * i,
+                         .y = 1'000 + i});
+    }
+    source.edited.push_back(std::make_shared<opendspx::ParamCurveAnchor>(0, std::move(nodes)));
+    return source;
+}
+
+void BM_DestroySingingClipWithOrderedChildren(benchmark::State &state) {
+    const auto notes = generateNotes(static_cast<int>(state.range(0)));
+    const auto anchors = generateAnchorGroup(static_cast<int>(state.range(1)));
+    for (auto _ : state) {
+        state.PauseTiming();
+        {
+            Document document;
+            Model model(&document);
+            auto *clip = createSingingClipWithNotes(document, model, notes);
+            auto *clips = clip->clipSequence();
+            withTransaction(document, [&] {
+                auto *parameter = model.createParameter();
+                clip->parameters()->insertItem(QStringLiteral("pitch"), parameter);
+                parameter->fromOpenDSPX(anchors);
+            });
+            auto transaction = document.engine()->beginTransaction();
+            document.setTransaction(&transaction);
+
+            state.ResumeTiming();
+            const bool destroyed = model.destroyItem(clip);
+            state.PauseTiming();
+
+            if (!destroyed || clips->size() != 0) {
+                state.SkipWithError("Clip was not destroyed");
+                return;
+            }
+            transaction.commit();
+            document.setTransaction(nullptr);
+        }
+        state.ResumeTiming();
+    }
+}
+
+BENCHMARK(BM_DestroySingingClipWithOrderedChildren)
+    ->ArgNames({"notes", "anchors"})
+    ->Args({256, 0})
+    ->Args({1024, 0})
+    ->Args({0, 512})
+    ->Args({0, 2048})
+    ->Args({1024, 2432})
+    ->UseRealTime();
+
+void BM_DestroySelectedAnchorGroup(benchmark::State &state) {
+    const int count = static_cast<int>(state.range(0));
+    const bool detachFirst = state.range(1) != 0;
+    const auto anchors = generateAnchorGroup(count);
+    for (auto _ : state) {
+        state.PauseTiming();
+        {
+            Document document;
+            Model model(&document);
+            Parameter *parameter = nullptr;
+            withTransaction(document, [&] {
+                parameter = model.createParameter();
+                parameter->fromOpenDSPX(anchors);
+            });
+            auto *sequence = parameter->anchorEdited();
+            const auto selection = sequence->slice(0, count * 5);
+            if (selection.size() != count) {
+                state.SkipWithError("Unexpected anchor group size");
+                return;
+            }
+            auto transaction = document.engine()->beginTransaction();
+            document.setTransaction(&transaction);
+
+            state.ResumeTiming();
+            for (auto *node : selection) {
+                if ((detachFirst && !sequence->removeItem(node)) || !model.destroyItem(node)) {
+                    state.SkipWithError("Anchor was not destroyed");
+                    return;
+                }
+            }
+            state.PauseTiming();
+
+            if (sequence->size() != 0) {
+                state.SkipWithError("Anchor group was not emptied");
+                return;
+            }
+            transaction.commit();
+            document.setTransaction(nullptr);
+        }
+        state.ResumeTiming();
+    }
+}
+
+BENCHMARK(BM_DestroySelectedAnchorGroup)
+    ->ArgNames({"anchors", "detach_first"})
+    ->Args({512, 0})
+    ->Args({512, 1})
+    ->Args({2432, 0})
+    ->Args({2432, 1})
+    ->UseRealTime();
 
 void BM_FreeValueLocalEditsWithHistoryAndRecoveryLog(benchmark::State &state) {
     constexpr int gestures = 24;
