@@ -9,7 +9,7 @@
 namespace dspx {
 
     struct Handle {
-        quint64 d;
+        quint64 d = 0;
 
         auto operator<=>(const Handle &) const = default;
         bool operator==(const Handle &) const = default;

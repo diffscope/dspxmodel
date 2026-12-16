@@ -70,10 +70,9 @@ namespace dspx {
             return bindings;
         }
 
-        std::vector<dini::ColumnValue> noteValuesFromOpenDSPX(const opendspx::Note &note,
-                                                              std::optional<dini::Value> parentValue = {}) {
+        std::vector<dini::ColumnValue> noteValuesFromOpenDSPX(const opendspx::Note &note) {
             std::vector<dini::ColumnValue> values;
-            values.reserve(parentValue.has_value() ? 16 : 15);
+            values.reserve(14);
             values.push_back({.column = Schema::noteWorkspaceColumn(),
                               .value = dini::Value(conv::serializeWorkspace(note.workspace))});
             values.push_back({.column = Schema::notePositionColumn(),
@@ -102,9 +101,6 @@ namespace dspx {
                               .value = dini::Value(note.vibrato.phase)});
             values.push_back({.column = Schema::noteVibratoOffsetColumn(),
                               .value = dini::Value(static_cast<std::int64_t>(note.vibrato.offset))});
-            if (parentValue.has_value()) {
-                values.push_back({.column = Schema::noteParent().column(), .value = std::move(*parentValue)});
-            }
             return values;
         }
 
@@ -112,19 +108,19 @@ namespace dspx {
 
     namespace orm {
 
-        Note *createNoteFromOpenDSPX(Model *model, const opendspx::Note &source, Handle parentHandle) {
+        Note *createNoteFromOpenDSPX(Model *model, const opendspx::Note &source) {
             auto *modelData = ModelPrivate::get(model);
             dini::ItemId id = 0;
-            modelData->creatingNoteRelations = true;
+            modelData->creatingNote = true;
             try {
                 id = modelData->requireTransaction()->insert(
                     Schema::noteTable(),
-                    noteValuesFromOpenDSPX(source, orm::valueFromHandle(parentHandle)));
+                    noteValuesFromOpenDSPX(source));
             } catch (...) {
-                modelData->creatingNoteRelations = false;
+                modelData->creatingNote = false;
                 throw;
             }
-            modelData->creatingNoteRelations = false;
+            modelData->creatingNote = false;
             auto *note = modelData->ensure<Note>(orm::handleFromId(id));
             if (!note) {
                 return nullptr;
@@ -184,11 +180,6 @@ namespace dspx {
         }
 
         bool applyNoteColumn(Note *item, const dini::ColumnHandle &column, const dini::Value &value, bool notify) {
-            if (column == Schema::noteVibratoAmplitudeDataColumn() ||
-                column == Schema::noteVibratoFrequencyDataColumn()) {
-                orm::applyVibratoPointDataColumn(item, column, value, notify);
-                return true;
-            }
             return applyColumnBinding(noteColumnBindings(), item, column, value, notify);
         }
 
@@ -223,11 +214,13 @@ namespace dspx {
         d->editedPhonemes = PhonemeSequencePrivate::create(this, PhonemeSequence::Edited);
         d->vibratoAmplitudeControlPoints = VibratoPointDataArrayPrivate::create(this, VibratoPointDataArray::Amplitude);
         d->vibratoFrequencyControlPoints = VibratoPointDataArrayPrivate::create(this, VibratoPointDataArray::Frequency);
-        if (!ModelPrivate::get(model)->creatingNoteRelations) {
+        if (!ModelPrivate::get(model)->creatingNote) {
             PhonemeSequencePrivate::get(d->originalPhonemes)->refresh(false);
             PhonemeSequencePrivate::get(d->editedPhonemes)->refresh(false);
-            VibratoPointDataArrayPrivate::get(d->vibratoAmplitudeControlPoints)->refresh(false, false);
-            VibratoPointDataArrayPrivate::get(d->vibratoFrequencyControlPoints)->refresh(false, false);
+            if (ModelPrivate::get(model)->loadStoredArrays(handle)) {
+                VibratoPointDataArrayPrivate::get(d->vibratoAmplitudeControlPoints)->refresh();
+                VibratoPointDataArrayPrivate::get(d->vibratoFrequencyControlPoints)->refresh();
+            }
         }
     }
 

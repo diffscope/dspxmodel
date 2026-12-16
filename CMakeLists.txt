@@ -51,12 +51,12 @@ qm_init_directories()
 # ----------------------------------
 # Add source modules
 # ----------------------------------
-add_subdirectory(lib)
-add_subdirectory(src)
-
-if(DSPXMODEL_BUILD_TESTS OR DSPXMODEL_BUILD_BENCHMARKS)
+if(DSPXMODEL_BUILD_TESTS OR DSPXMODEL_BUILD_BENCHMARKS OR DINI_BUILD_TESTS OR DINI_BUILD_BENCHMARKS)
     enable_testing()
 endif()
+
+add_subdirectory(lib)
+add_subdirectory(src)
 
 if(DSPXMODEL_BUILD_TESTS)
     add_subdirectory(tests)

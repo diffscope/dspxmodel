@@ -9,6 +9,8 @@
 #include <utility>
 #include <variant>
 
+#include <QScopedValueRollback>
+
 #include <opendspx/model.h>
 
 #include <dini/engine.h>
@@ -58,14 +60,6 @@ namespace dspx {
 
     namespace orm {
 
-        void collectFreeValueDataArrayChanges(ModelPrivate &model,
-                                              const dini::ChangeSet &changeSet,
-                                              std::vector<bool> &handledOperations,
-                                              std::vector<std::function<void()>> &notifications);
-        void collectVibratoPointDataArrayChanges(ModelPrivate &model,
-                                                 const dini::ChangeSet &changeSet,
-                                                 std::vector<bool> &handledOperations,
-                                                 std::vector<std::function<void()>> &notifications);
 
     }
 
@@ -75,7 +69,7 @@ namespace dspx {
             if (!document || !document->engine()) {
                 throw std::logic_error("Model requires a valid document");
             }
-            const auto models = document->engine()->view(Schema::modelTable()).limit(1).toVector();
+            const auto models = document->engine()->query(Schema::modelTable()).limit(1).toVector();
             if (models.empty()) {
                 throw std::logic_error("document has no model row");
             }
@@ -136,6 +130,8 @@ namespace dspx {
                                   [](const dini::ListInsertedChange &change) -> std::optional<dini::ItemId> { return change.item.id; },
                                   [](const dini::ListRemovedChange &change) -> std::optional<dini::ItemId> { return change.item.id; },
                                   [](const dini::ListRotatedChange &) -> std::optional<dini::ItemId> { return {}; },
+                                   [](const dini::BinarySplicedChange &) -> std::optional<dini::ItemId> { return {}; },
+                                   [](const dini::BinaryRotatedChange &) -> std::optional<dini::ItemId> { return {}; },
                               },
                               operation.payload());
         }
@@ -166,6 +162,8 @@ namespace dspx {
                                [](const dini::ListInsertedChange &) {},
                                [](const dini::ListRemovedChange &) {},
                                [](const dini::ListRotatedChange &) {},
+                                [](const dini::BinarySplicedChange &) {},
+                                [](const dini::BinaryRotatedChange &) {},
                            },
                            operation.payload());
             }
@@ -229,6 +227,8 @@ namespace dspx {
                                    }
                                },
                                [](const dini::ListRotatedChange &) {},
+                                [](const dini::BinarySplicedChange &) {},
+                                [](const dini::BinaryRotatedChange &) {},
                            },
                            operations[index].payload());
             }
@@ -266,11 +266,9 @@ namespace dspx {
             if (cachedRelation) {
                 const auto relationId = orm::idFromHandle(cachedRelation);
                 if (model.engine->contains(relationId)) {
-                    const auto relation = model.engine->read(relationId);
-                    const auto currentParent = orm::handleFromValue(orm::snapshotValue(relation, parentRelation.column()));
-                    const auto currentRole = orm::snapshotValue(relation, roleColumn);
-                    if (orm::isContainer(relation, relationTable) &&
-                        currentParent == parentHandle &&
+                    const auto currentParent = orm::handleFromValue(model.engine->read(relationId, parentRelation.column()));
+                    const auto currentRole = model.engine->read(relationId, roleColumn);
+                    if (currentParent == parentHandle &&
                         !currentRole.isNull() &&
                         currentRole.asInt64() == role) {
                         cachedRelationEpoch = model.roleRelationCacheEpoch;
@@ -286,9 +284,9 @@ namespace dspx {
                     orm::equalFilter(dini::FieldRef::column(roleColumn), dini::Value(role)),
                 }),
             };
-            if (auto relation = orm::firstSnapshot(model.engine->query(relationTable, query))) {
-                cachedRelation = orm::handleFromId(relation->id);
-            }
+            model.engine->query(relationTable, query).limit(1).forEach([&](const dini::ItemSnapshot &relation) {
+                cachedRelation = orm::handleFromId(relation.id);
+            });
             cachedRelationEpoch = model.roleRelationCacheEpoch;
             return cachedRelation;
         }
@@ -323,8 +321,8 @@ namespace dspx {
         timeSignatures = TimeSignatureSequencePrivate::create(q);
         tracks = TrackListPrivate::create(q);
         audioDSPs = AudioDSPListPrivate::create(q);
-        tableBindings = {&orm::modelTableBinding(), &orm::anchorNodeTableBinding(), &orm::labelTableBinding(), &orm::keySignatureTableBinding(), &orm::tempoTableBinding(), &orm::timeSignatureTableBinding(), &orm::clipTableBinding(), &orm::dynamicMixingAnchorTableBinding(), &orm::noteTableBinding(), &orm::parameterTableBinding(), &orm::phonemeTableBinding(), &orm::sourcesTableBinding(), &orm::freeValueRelationTableBinding()};
-        listBindings = {&orm::trackListBinding(), &orm::singerListBinding(), &orm::freeValueDataArrayBinding(), &orm::vibratoPointDataArrayBinding(), &orm::audioDSPListBinding()};
+        tableBindings = {&orm::modelTableBinding(), &orm::anchorNodeTableBinding(), &orm::labelTableBinding(), &orm::keySignatureTableBinding(), &orm::tempoTableBinding(), &orm::timeSignatureTableBinding(), &orm::clipTableBinding(), &orm::dynamicMixingAnchorTableBinding(), &orm::noteTableBinding(), &orm::parameterTableBinding(), &orm::phonemeTableBinding(), &orm::sourcesTableBinding(), &orm::freeValueRelationTableBinding(), &orm::vibratoPointRelationTableBinding()};
+        listBindings = {&orm::trackListBinding(), &orm::singerListBinding(), &orm::audioDSPListBinding()};
 
         syncModel(false);
         refreshContainers(false);
@@ -373,8 +371,36 @@ namespace dspx {
         return transaction;
     }
 
+    void ModelPrivate::restoreBinaryCaches(const dini::ChangeSet &changeSet) {
+        QHash<dini::ItemId, const dini::ItemSnapshot *> inserted;
+        QHash<dini::ItemId, dini::ContainerId> edited;
+        for (const auto &operation : changeSet.operations()) {
+            const auto &payload = operation.payload();
+            if (const auto *change = std::get_if<dini::ItemInsertedChange>(&payload)) {
+                inserted.insert(change->item.id, &change->item);
+            } else if (const auto *change = std::get_if<dini::BinarySplicedChange>(&payload)) {
+                edited.insert(change->itemId, change->column.containerId());
+            } else if (const auto *change = std::get_if<dini::BinaryRotatedChange>(&payload)) {
+                edited.insert(change->itemId, change->column.containerId());
+            }
+        }
+        for (auto it = edited.cbegin(); it != edited.cend(); ++it) {
+            if (const auto *binding = tableBinding(it.value()); binding && binding->restoreBinaryCache) {
+                const auto id = it.key();
+                binding->restoreBinaryCache(*this, id, engine->contains(id) ? nullptr : inserted.value(id));
+            }
+        }
+    }
+
     void ModelPrivate::handleEvent(const dini::EngineEvent &event) {
-        if (destroying || (event.kind != dini::EventKind::AfterApply && event.kind != dini::EventKind::Rollback)) {
+        if (destroying) {
+            return;
+        }
+        if (event.kind == dini::EventKind::TransactionFailed) {
+            restoreBinaryCaches(event.changeSet);
+            return;
+        }
+        if (event.kind != dini::EventKind::AfterApply && event.kind != dini::EventKind::Rollback) {
             return;
         }
         const auto &operations = event.changeSet.operations();
@@ -388,44 +414,47 @@ namespace dspx {
                 return;
             }
         }
-        if (!operations.empty()) {
-            const orm::ListBinding *binding = nullptr;
-            const auto &firstPayload = operations.front().payload();
-            if (const auto *change = std::get_if<dini::ListInsertedChange>(&firstPayload)) {
-                binding = listBinding(change->list.containerId());
-            } else if (const auto *change = std::get_if<dini::ListRemovedChange>(&firstPayload)) {
-                binding = listBinding(change->list.containerId());
-            } else if (const auto *change = std::get_if<dini::ListRotatedChange>(&firstPayload)) {
-                binding = listBinding(change->list.containerId());
-            }
-            if (binding && binding->batchOperations && binding->batchOperations(*this, event.changeSet)) {
-                return;
-            }
+        if (operations.size() == 1 &&
+            (operations.front().kind() == dini::ChangeOperationKind::BinarySpliced ||
+             operations.front().kind() == dini::ChangeOperationKind::BinaryRotated)) {
+            applyOperation(operations.front(), nullptr);
+            return;
         }
-        bool singleItemColumnBatch = !operations.empty();
+        bool columnOnly = !operations.empty();
         for (const auto &operation : operations) {
             if (operation.kind() != dini::ChangeOperationKind::ColumnUpdated &&
                 operation.kind() != dini::ChangeOperationKind::ComputedColumnUpdated) {
-                singleItemColumnBatch = false;
+                columnOnly = false;
                 break;
             }
         }
-        const auto snapshotsAfterOperations = singleItemColumnBatch
+        const auto snapshotsAfterOperations = columnOnly
             ? std::vector<QHash<dini::ItemId, dini::ItemSnapshot>> {}
             : buildEventSnapshotsAfterOperations(engine, event.changeSet);
-        std::vector<bool> handledDataArrayOperations;
-        std::vector<std::function<void()>> dataArrayNotifications;
-        if (event.origin == dini::EventOrigin::Undo || event.origin == dini::EventOrigin::Redo) {
-            handledDataArrayOperations.resize(operations.size(), false);
-            dataArrayNotifications.resize(operations.size());
-            orm::collectFreeValueDataArrayChanges(*this,
-                                                  event.changeSet,
-                                                  handledDataArrayOperations,
-                                                  dataArrayNotifications);
-            orm::collectVibratoPointDataArrayChanges(*this,
-                                                     event.changeSet,
-                                                     handledDataArrayOperations,
-                                                     dataArrayNotifications);
+        const QScopedValueRollback eventScope(applyingArrayEvent, operations.size() > 1);
+        const QScopedValueRollback insertedScope(arrayOwnersInsertedByEvent, QSet<Handle> {});
+        const QScopedValueRollback loadedScope(arrayOwnersLoadedFromFinalState, QSet<Handle> {});
+        QHash<dini::ItemId, const dini::ItemSnapshot *> removedArrayRelations;
+        if (applyingArrayEvent) {
+            for (const auto &operation : operations) {
+                const auto &payload = operation.payload();
+                if (const auto *inserted = std::get_if<dini::ItemInsertedChange>(&payload)) {
+                    if (orm::isContainer(inserted->item, Schema::noteTable()) ||
+                        orm::isContainer(inserted->item, Schema::parameterTable())) {
+                        arrayOwnersInsertedByEvent.insert(orm::handleFromId(inserted->item.id));
+                    }
+                }
+                const dini::ItemSnapshot *removed = nullptr;
+                if (const auto *change = std::get_if<dini::ItemRemovedChange>(&payload)) {
+                    removed = &change->item;
+                } else if (const auto *change = std::get_if<dini::CascadeRemovedChange>(&payload)) {
+                    removed = &change->item;
+                }
+                if (removed && (orm::isContainer(*removed, Schema::parameterFreeValueRelation()) ||
+                                orm::isContainer(*removed, Schema::noteVibratoPointRelationTable()))) {
+                    removedArrayRelations.insert(removed->id, removed);
+                }
+            }
         }
         std::vector<dini::ColumnUpdatedChange> pendingColumnUpdates;
         std::vector<std::size_t> pendingColumnUpdateIndexes;
@@ -490,18 +519,19 @@ namespace dspx {
                 continue;
             }
             flushColumnUpdates();
-            if (!handledDataArrayOperations.empty() && handledDataArrayOperations[operationIndex]) {
-                if (dataArrayNotifications[operationIndex]) {
-                    dataArrayNotifications[operationIndex]();
-                }
-                continue;
-            }
             if (operationIndex < snapshotsAfterOperations.size()) {
                 setEventSnapshotOverrides(snapshotsAfterOperations[operationIndex]);
             } else {
                 setEventSnapshotOverrides({});
             }
-            applyOperation(operation);
+            const auto &payload = operation.payload();
+            const dini::ItemSnapshot *removed = nullptr;
+            if (const auto *change = std::get_if<dini::BinarySplicedChange>(&payload)) {
+                removed = removedArrayRelations.value(change->itemId);
+            } else if (const auto *change = std::get_if<dini::BinaryRotatedChange>(&payload)) {
+                removed = removedArrayRelations.value(change->itemId);
+            }
+            applyOperation(operation, removed);
             clearEventSnapshotOverrides();
         }
         flushColumnUpdates();
@@ -619,7 +649,7 @@ namespace dspx {
         }
     }
 
-    void ModelPrivate::applyOperation(const dini::ChangeOperation &operation) {
+    void ModelPrivate::applyOperation(const dini::ChangeOperation &operation, const dini::ItemSnapshot *removedArrayRelation) {
         std::visit(orm::Overloaded {
                        [this](const dini::ItemInsertedChange &change) { applyItemInserted(change); },
                        [this](const dini::ItemRemovedChange &change) { applyItemRemoved(change.item, change.cascade); },
@@ -629,6 +659,16 @@ namespace dspx {
                        [this](const dini::ListInsertedChange &change) { applyListInserted(change); },
                        [this](const dini::ListRemovedChange &change) { applyListRemoved(change); },
                        [this](const dini::ListRotatedChange &change) { applyListRotated(change); },
+                       [this, removedArrayRelation](const dini::BinarySplicedChange &change) {
+                           if (const auto *binding = tableBinding(change.column.containerId()); binding && binding->binarySpliced) {
+                               binding->binarySpliced(*this, change, removedArrayRelation);
+                           }
+                       },
+                       [this, removedArrayRelation](const dini::BinaryRotatedChange &change) {
+                           if (const auto *binding = tableBinding(change.column.containerId()); binding && binding->binaryRotated) {
+                               binding->binaryRotated(*this, change, removedArrayRelation);
+                           }
+                       },
                    },
                    operation.payload());
     }
@@ -925,17 +965,17 @@ namespace dspx {
     Note *Model::createNote() {
         Q_D(Model);
         auto *transaction = d->requireTransaction();
-        d->creatingNoteRelations = true;
+        d->creatingNote = true;
         dini::ItemId id = 0;
         try {
             id = transaction->insert(Schema::noteTable(), {
                 dini::ColumnValue {.column = Schema::noteParent().column(), .value = dini::Value::null()},
             });
         } catch (...) {
-            d->creatingNoteRelations = false;
+            d->creatingNote = false;
             throw;
         }
-        d->creatingNoteRelations = false;
+        d->creatingNote = false;
         auto *note = d->ensure<Note>(orm::handleFromId(id));
         return note;
     }

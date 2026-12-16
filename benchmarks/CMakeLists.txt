@@ -31,6 +31,7 @@ add_test(
         --benchmark_report_aggregates_only=true
 )
 
-set_tests_properties(dspxmodelBenchmarks PROPERTIES
-    ENVIRONMENT "PATH=$<TARGET_FILE_DIR:dspxmodelBenchmarks>;$ENV{PATH}"
-)
+if(WIN32)
+    string(REPLACE ";" "\\;" benchmark_path "$<TARGET_FILE_DIR:dspxmodelBenchmarks>;$<TARGET_FILE_DIR:Qt6::Core>;$ENV{PATH}")
+    set_tests_properties(dspxmodelBenchmarks PROPERTIES ENVIRONMENT "PATH=${benchmark_path}")
+endif()

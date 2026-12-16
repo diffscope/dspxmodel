@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <QHash>
+#include <QSet>
 
 #include <dini/types.h>
 #include <dini/event.h>
@@ -60,7 +61,8 @@ namespace dspx {
         bool applyModelColumn(const dini::ColumnHandle &column, const dini::Value &value, bool notify);
         void refreshContainers(bool notify);
         void handleEvent(const dini::EngineEvent &event);
-        void applyOperation(const dini::ChangeOperation &operation);
+        void restoreBinaryCaches(const dini::ChangeSet &changeSet);
+        void applyOperation(const dini::ChangeOperation &operation, const dini::ItemSnapshot *removedArrayRelation);
         void applyItemInserted(const dini::ItemInsertedChange &change);
         void applyItemRemoved(const dini::ItemSnapshot &snapshot, bool cascade);
         void applyListInserted(const dini::ListInsertedChange &change);
@@ -385,7 +387,20 @@ namespace dspx {
         Handle modelHandle;
         dini::Subscription subscription;
         bool destroying = false;
-        bool creatingNoteRelations = false;
+        bool creatingNote = false;
+        bool applyingArrayEvent = false;
+        QSet<Handle> arrayOwnersInsertedByEvent;
+        QSet<Handle> arrayOwnersLoadedFromFinalState;
+
+        bool loadStoredArrays(Handle owner) {
+            if (arrayOwnersInsertedByEvent.contains(owner)) {
+                return false;
+            }
+            if (applyingArrayEvent) {
+                arrayOwnersLoadedFromFinalState.insert(owner);
+            }
+            return true;
+        }
         bool creatingParameterRelations = false;
         std::uint64_t roleRelationCacheEpoch = 1;
 

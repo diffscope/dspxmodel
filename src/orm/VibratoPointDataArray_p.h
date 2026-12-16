@@ -5,7 +5,7 @@
 
 #include <dspxmodelORM/VibratoPointDataArray.h>
 
-#include <dini/value.h>
+#include <dini/transaction.h>
 
 #include <dspxmodelORM/Handle.h>
 #include <dspxmodelORM/private/ORMUtils_p.h>
@@ -22,8 +22,8 @@ namespace dspx {
         DSPXMODEL_FORWARD_CONSTRUCTOR(VibratoPointDataArray)
 
         Handle relationHandle() const;
-        dini::Value associationValue() const;
-        void refresh(bool notify, bool itemsChanged);
+        Handle ensureRelation(dini::Transaction &transaction);
+        void refresh();
         void applySplice(int index, int length, const QList<QPointF> &values, bool notify);
         void applyRotate(int leftIndex, int middleIndex, int rightIndex, bool notify);
 

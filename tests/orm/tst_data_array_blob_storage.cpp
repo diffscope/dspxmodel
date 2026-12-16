@@ -11,9 +11,13 @@
 #include <QtTest/QtTest>
 
 #include <dini/engine.h>
+#include <dini/errors.h>
 #include <dini/transaction.h>
 
+#include <opendspx/model.h>
+
 #include <dspxmodelCore/Document.h>
+#include <dspxmodelCore/Schema.h>
 #include <dspxmodelORM/ClipSequence.h>
 #include <dspxmodelORM/FreeValueDataArray.h>
 #include <dspxmodelORM/Model.h>
@@ -36,6 +40,10 @@ private slots:
     void freeValueRotateUndoRedo();
     void emptySpliceDoesNotCreateUndoStep();
     void largeFreeValueEncodingRoundTrip();
+    void freeValueLocalEditsHaveSmallLogsAndExactSignals();
+    void vibratoMultiRoleUndoAndRedo();
+    void failedDenseEditRestoresExistingCaches();
+    void importedNoteIsCompleteWhenInserted();
     void vibratoPointSpliceUndoRedoAndSnapshot();
 
 private:
@@ -235,6 +243,143 @@ void DataArrayBlobStorageTest::vibratoPointSpliceUndoRedoAndSnapshot() {
     QVERIFY(restoredNote != nullptr);
     QCOMPARE(restoredNote->vibratoAmplitudeControlPoints()->items(), changed);
     QCOMPARE(restoredNote->vibratoFrequencyControlPoints()->items(), freqPoints);
+}
+
+void DataArrayBlobStorageTest::freeValueLocalEditsHaveSmallLogsAndExactSignals() {
+    Document document;
+    Model model(&document);
+    FreeValueDataArray *array = nullptr;
+    createParameter(document, model, &array);
+    QList<QVariant> initial(50000, QVariant(5));
+    initial[100] = QVariant(7);
+    initial[101] = QVariant(9);
+    withTransaction(document, [&] { QVERIFY(array->splice(0, 0, initial)); });
+    document.engine()->clearUndoHistory();
+
+    QBuffer snapshot;
+    QVERIFY(snapshot.open(QIODevice::ReadWrite));
+    document.writeSnapshot(&snapshot);
+    QVERIFY(snapshot.seek(0));
+    QBuffer log;
+    QVERIFY(log.open(QIODevice::ReadWrite));
+    document.setCommitLogDevice(&log);
+    QSignalSpy spliced(array, &FreeValueDataArray::spliced);
+    QSignalSpy rotated(array, &FreeValueDataArray::rotated);
+    withTransaction(document, [&] {
+        QVERIFY(array->splice(100, 2, {QVariant(9), QVariant(7)}));
+        QVERIFY(array->rotate(200, 201, 203));
+        QVERIFY(array->splice(49000, 1, {QVariant(8)}));
+    });
+    document.setCommitLogDevice(nullptr);
+    QVERIFY(log.size() < 512);
+    const auto edited = array->items();
+    document.engine()->undo();
+    QCOMPARE(array->items(), initial);
+    QCOMPARE(spliced.count(), 4);
+    QCOMPARE(rotated.count(), 2);
+    document.engine()->redo();
+    QCOMPARE(array->items(), edited);
+    QCOMPARE(spliced.count(), 6);
+    QCOMPARE(rotated.count(), 3);
+
+    QVERIFY(log.seek(0));
+    std::unique_ptr<Document> restored(Document::restore(&snapshot, &log));
+    Model restoredModel(restored.get());
+    auto *clip = qobject_cast<SingingClip *>(restoredModel.tracks()->item(0)->clips()->firstItem());
+    QVERIFY(clip);
+    QCOMPARE(clip->parameters()->item(QStringLiteral("pitch"))->freeEdited()->items(), edited);
+}
+
+void DataArrayBlobStorageTest::vibratoMultiRoleUndoAndRedo() {
+    Document document;
+    Model model(&document);
+    Note *note = nullptr;
+    withTransaction(document, [&] {
+        auto *track = model.createTrack();
+        model.tracks()->insertItem(0, track);
+        auto *clip = model.createSingingClip();
+        track->clips()->insertItem(clip);
+        note = model.createNote();
+        clip->notes()->insertItem(note);
+    });
+    auto *amplitude = note->vibratoAmplitudeControlPoints();
+    auto *frequency = note->vibratoFrequencyControlPoints();
+    QSignalSpy ampChanged(amplitude, &VibratoPointDataArray::itemsChanged);
+    QSignalSpy freqChanged(frequency, &VibratoPointDataArray::itemsChanged);
+    withTransaction(document, [&] {
+        QVERIFY(amplitude->splice(0, 0, {QPointF(1, 2), QPointF(3, 4)}));
+        QVERIFY(frequency->splice(0, 0, {QPointF(1, 2)}));
+        QVERIFY(amplitude->rotate(0, 1, 2));
+    });
+    document.engine()->undo();
+    QVERIFY(amplitude->items().isEmpty());
+    QVERIFY(frequency->items().isEmpty());
+    document.engine()->redo();
+    QCOMPARE(amplitude->items(), (QList<QPointF> {QPointF(3, 4), QPointF(1, 2)}));
+    QCOMPARE(frequency->size(), 1);
+
+    withTransaction(document, [&] {
+        QVERIFY(amplitude->splice(1, 1, {QPointF(1, 2.0000000000001)}));
+        QVERIFY(frequency->splice(0, 1, {QPointF(1, 2.0000000000001)}));
+    });
+    document.engine()->undo();
+    QVERIFY(amplitude->items().at(1).y() == 2.0);
+    QVERIFY(frequency->items().at(0).y() == 2.0);
+    document.engine()->redo();
+    QVERIFY(amplitude->items().at(1).y() == 2.0000000000001);
+    QVERIFY(frequency->items().at(0).y() == 2.0000000000001);
+    QVERIFY(ampChanged.count() >= 9);
+    QVERIFY(freqChanged.count() >= 6);
+}
+
+void DataArrayBlobStorageTest::failedDenseEditRestoresExistingCaches() {
+    Document document;
+    Model model(&document);
+    FreeValueDataArray *edited = nullptr;
+    auto *parameter = createParameter(document, model, &edited);
+    auto *transform = parameter->freeTransform();
+    const QList<QVariant> initial {QVariant(1), QVariant(2), QVariant(3)};
+    withTransaction(document, [&] {
+        QVERIFY(edited->splice(0, 0, initial));
+        QVERIFY(transform->splice(0, 0, initial));
+    });
+
+    auto transaction = document.engine()->beginTransaction();
+    document.setTransaction(&transaction);
+    QVERIFY(edited->splice(1, 1, {QVariant(7)}));
+    QVERIFY(transform->rotate(0, 1, 3));
+    QVERIFY_THROWS_EXCEPTION(dini::QueryError,
+        transaction.rotateBinary(parameter->handle().d, Schema::freeValueRelationDataColumn(), 0, 0, 0));
+    QCOMPARE(edited->items(), initial);
+    QCOMPARE(transform->items(), initial);
+    transaction.rollback();
+    document.setTransaction(nullptr);
+}
+
+void DataArrayBlobStorageTest::importedNoteIsCompleteWhenInserted() {
+    Document document;
+    Model model(&document);
+    SingingClip *clip = nullptr;
+    withTransaction(document, [&] {
+        auto *track = model.createTrack();
+        model.tracks()->insertItem(0, track);
+        clip = model.createSingingClip();
+        track->clips()->insertItem(clip);
+    });
+
+    opendspx::Note source;
+    source.length = 120;
+    source.pronunciation.original = "la";
+    source.vibrato.points.amp = {{.x = 0.5, .y = 0.75}};
+    int seen = 0;
+    connect(clip->notes(), &NoteSequence::itemInserted, this, [&](Note *note) {
+        ++seen;
+        QCOMPARE(note->originalPronunciation(), QStringLiteral("la"));
+        QCOMPARE(note->vibratoAmplitudeControlPoints()->items(), (QList<QPointF> {QPointF(0.5, 0.75)}));
+        QCOMPARE(clip->notes()->size(), 1);
+    });
+    withTransaction(document, [&] { clip->notes()->fromOpenDSPX({source}); });
+    QCOMPARE(seen, 1);
 }
 
 QTEST_GUILESS_MAIN(DataArrayBlobStorageTest)

@@ -38,16 +38,12 @@ namespace dspx {
 
         static dini::ListHandle singerList();
         static dini::ListHandle trackList();
-        static dini::ListHandle freeValueList();
-        static dini::ListHandle vibratoPointList();
         static dini::ListHandle audioDSPList();
 
-        static dini::RelationHandle vibratoPointParent();
         static dini::RelationHandle anchorNodeParent();
         static dini::RelationHandle clipParent();
         static dini::RelationHandle dynamicMixingAnchorParent();
         static dini::RelationHandle freeValueRelationParent();
-        static dini::RelationHandle freeValueParent();
         static dini::RelationHandle keySignatureParent();
         static dini::RelationHandle labelParent();
         static dini::RelationHandle noteParent();
@@ -67,9 +63,8 @@ namespace dspx {
         static dini::VariantHandle singleSingerVariant();
         static dini::VariantHandle mixedSingerVariant();
 
-    static dini::ColumnHandle noteVibratoPointRelationRoleColumn();
-        static dini::ColumnHandle vibratoPointXColumn();
-        static dini::ColumnHandle vibratoPointYColumn();
+        static dini::ColumnHandle noteVibratoPointRelationRoleColumn();
+        static dini::ColumnHandle noteVibratoPointDataColumn();
 
         static dini::ColumnHandle clipNameColumn();
         static dini::ColumnHandle clipGainColumn();
@@ -92,9 +87,8 @@ namespace dspx {
         static dini::ColumnHandle dynamicMixingAnchorPreviousItemColumn();
         static dini::ColumnHandle dynamicMixingAnchorNextItemColumn();
 
-    static dini::ColumnHandle freeValueRelationRoleColumn();
-    static dini::ColumnHandle freeValueRelationDataColumn();
-        static dini::ColumnHandle freeValueValueColumn();
+        static dini::ColumnHandle freeValueRelationRoleColumn();
+        static dini::ColumnHandle freeValueRelationDataColumn();
 
         static dini::ColumnHandle labelPositionColumn();
         static dini::ColumnHandle labelTextColumn();
@@ -135,9 +129,7 @@ namespace dspx {
         static dini::ColumnHandle noteEditedPronunciationColumn();
         static dini::ColumnHandle noteVibratoAmplitudeColumn();
         static dini::ColumnHandle noteVibratoEndColumn();
-    static dini::ColumnHandle noteVibratoFrequencyColumn();
-    static dini::ColumnHandle noteVibratoAmplitudeDataColumn();
-    static dini::ColumnHandle noteVibratoFrequencyDataColumn();
+        static dini::ColumnHandle noteVibratoFrequencyColumn();
         static dini::ColumnHandle noteVibratoOffsetColumn();
         static dini::ColumnHandle noteVibratoPhaseColumn();
         static dini::ColumnHandle noteVibratoStartColumn();

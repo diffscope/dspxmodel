@@ -9,6 +9,8 @@
 #include <benchmark/benchmark.h>
 
 #include <QBuffer>
+#include <QFile>
+#include <QTemporaryDir>
 
 #include <dini/engine.h>
 #include <dini/transaction.h>
@@ -24,6 +26,7 @@
 #include <dspxmodelORM/SingingClip.h>
 #include <dspxmodelORM/Track.h>
 #include <dspxmodelORM/TrackList.h>
+#include <dspxmodelORM/VibratoPointDataArray.h>
 
 #include <dspxmodelORM/Tempo.h>
 #include <dspxmodelORM/TempoSequence.h>
@@ -632,5 +635,100 @@ void BM_RemoveAndDestroySingingClipWithFreeEditedPitchValuesWithUndoRedo(benchma
 }
 
 BENCHMARK(BM_RemoveAndDestroySingingClipWithFreeEditedPitchValuesWithUndoRedo)->Apply(addFreeEditedPitchValueCounts);
+
+void BM_FreeValueLocalEditsWithHistoryAndRecoveryLog(benchmark::State &state) {
+    constexpr int gestures = 24;
+    constexpr int patchesPerGesture = 4;
+    const auto samples = static_cast<int>(state.range(0));
+    const QList<QVariant> initial(samples, QVariant(5));
+    const QList<QVariant> patch {QVariant(7), QVariant(), QVariant(9)};
+    double logBytes = 0;
+    double historyBytes = 0;
+    for (auto _ : state) {
+        state.PauseTiming();
+        {
+            Document document;
+            Model model(&document);
+            auto *array = createFreeValueDataArray(document, model, initial);
+            QTemporaryDir scratch;
+            QFile log(scratch.filePath(QStringLiteral("commit.log")));
+            if (!scratch.isValid() || !log.open(QIODevice::WriteOnly | QIODevice::Unbuffered)) {
+                state.SkipWithError("could not open recovery log");
+                break;
+            }
+            document.setCommitLogDevice(&log);
+            state.ResumeTiming();
+
+            for (int gesture = 0; gesture < gestures; ++gesture) {
+                withTransaction(document, [&] {
+                    for (int segment = 0; segment < patchesPerGesture; ++segment) {
+                        const int index = (segment + 1) * (samples / 5) + gesture * 4;
+                        array->splice(index, static_cast<int>(patch.size()), patch);
+                    }
+                });
+            }
+
+            state.PauseTiming();
+            for (const auto &step : document.engine()->undoHistory()) {
+                historyBytes += static_cast<double>(step.changeSet().serialize().size());
+            }
+            logBytes += static_cast<double>(log.size());
+            document.setCommitLogDevice(nullptr);
+        }
+        state.ResumeTiming();
+    }
+    state.counters["history_wire_bytes"] = benchmark::Counter(historyBytes, benchmark::Counter::kAvgIterations);
+    state.counters["log_bytes"] = benchmark::Counter(logBytes, benchmark::Counter::kAvgIterations);
+}
+
+BENCHMARK(BM_FreeValueLocalEditsWithHistoryAndRecoveryLog)->Arg(5000)->Arg(50000)->Arg(500000)->UseRealTime();
+
+void BM_UndoEqualLengthFreeValueSplice(benchmark::State &state) {
+    const auto samples = static_cast<int>(state.range(0));
+    QList<QVariant> before(samples, QVariant());
+    auto after = before;
+    before[0] = QVariant(3);
+    before[samples - 1] = QVariant(4);
+    after[samples / 2] = QVariant(9);
+    for (auto _ : state) {
+        state.PauseTiming();
+        {
+            Document document;
+            Model model(&document);
+            auto *array = createFreeValueDataArray(document, model, before);
+            spliceFreeValueDataArray(document, array, 0, samples, after);
+            state.ResumeTiming();
+            document.engine()->undo();
+            benchmark::DoNotOptimize(array->size());
+            state.PauseTiming();
+            document.engine()->clearUndoHistory();
+        }
+        state.ResumeTiming();
+    }
+}
+
+BENCHMARK(BM_UndoEqualLengthFreeValueSplice)->Arg(5000)->Arg(50000)->Arg(500000);
+
+void BM_EditNoteWithDenseVibrato(benchmark::State &state) {
+    const auto points = static_cast<int>(state.range(0));
+    Document document;
+    Model model(&document);
+    auto *clip = createSingingClipWithNotes(document, model, {{60, 0, 480}});
+    auto *note = clip->notes()->firstItem();
+    withTransaction(document, [&] {
+        const QList<QPointF> controlPoints(points, QPointF(0.5, 1.0));
+        note->vibratoAmplitudeControlPoints()->splice(0, 0, controlPoints);
+        note->vibratoFrequencyControlPoints()->splice(0, 0, controlPoints);
+    });
+    document.engine()->clearUndoHistory();
+
+    for (auto _ : state) {
+        withTransaction(document, [&] { note->setPosition(1 - note->position()); });
+        benchmark::DoNotOptimize(note->position());
+        document.engine()->clearUndoHistory();
+    }
+}
+
+BENCHMARK(BM_EditNoteWithDenseVibrato)->Arg(0)->Arg(1000)->Arg(50000);
 
 } // namespace

@@ -54,7 +54,7 @@ namespace dspx {
     namespace orm {
 
         dini::DocumentEngine *getModelEngine(ModelPrivate &model);
-        Note *createNoteFromOpenDSPX(Model *model, const opendspx::Note &source, Handle parentHandle);
+        Note *createNoteFromOpenDSPX(Model *model, const opendspx::Note &source);
         Phoneme *createPhonemeFromOpenDSPX(Model *model, const opendspx::Phoneme &source, Handle parentHandle);
         const dini::ItemSnapshot *currentEventSnapshot(ModelPrivate &model, dini::ItemId itemId);
         Handle resolveRoleRelation(ModelPrivate &model,
@@ -248,6 +248,9 @@ namespace dspx {
             std::function<void(ModelPrivate &, const dini::ColumnUpdatedChange &)> columnUpdated;
             std::function<void(ModelPrivate &, const std::vector<dini::ColumnUpdatedChange> &)> columnUpdates;
             std::function<void(ModelPrivate &, const dini::ComputedColumnUpdatedChange &)> computedColumnUpdated;
+            std::function<void(ModelPrivate &, const dini::BinarySplicedChange &, const dini::ItemSnapshot *)> binarySpliced;
+            std::function<void(ModelPrivate &, const dini::BinaryRotatedChange &, const dini::ItemSnapshot *)> binaryRotated;
+            std::function<void(ModelPrivate &, dini::ItemId, const dini::ItemSnapshot *)> restoreBinaryCache;
         };
 
         struct ListBinding {
@@ -259,7 +262,6 @@ namespace dspx {
             std::function<void(ModelPrivate &, const dini::ColumnUpdatedChange &)> columnUpdated;
             std::function<void(ModelPrivate &, const dini::ComputedColumnUpdatedChange &)> computedColumnUpdated;
             std::function<void(ModelPrivate &, const dini::ListRotatedChange &)> listRotated;
-            std::function<bool(ModelPrivate &, const dini::ChangeSet &)> batchOperations;
         };
 
         enum class MoveSemantics {
@@ -397,7 +399,23 @@ namespace dspx {
                     group->order = group->order || order;
                 }
 
+                // Membership notifications observe the updated sequence immediately.
+                // Order-only groups can share one refresh per owner.
+                const bool coalesceRefresh = groups.size() > 1 &&
+                    std::none_of(groups.begin(), groups.end(), [](const auto &group) { return group.membership; });
                 std::vector<Owner *> ownersToRefresh;
+                const auto refresh = [&](Owner *oldOwner, Owner *newOwner) {
+                    if (!coalesceRefresh) {
+                        refreshUniqueOwner(oldOwner, newOwner, spec.refreshOwner, true);
+                        return;
+                    }
+                    for (auto *owner : {oldOwner, newOwner}) {
+                        if (owner && std::find(ownersToRefresh.begin(), ownersToRefresh.end(), owner) ==
+                                         ownersToRefresh.end()) {
+                            ownersToRefresh.push_back(owner);
+                        }
+                    }
+                };
                 for (const auto &group : groups) {
                     auto *item = spec.find(model, handleFromId(group.itemId));
                     auto *oldOwner = spec.ownerForSnapshot ? spec.ownerForSnapshot(model, group.oldSnapshot) : nullptr;
@@ -405,7 +423,7 @@ namespace dspx {
 
                     if (!item) {
                         if ((group.membership || group.order) && spec.refreshOwner) {
-                            refreshUniqueOwner(oldOwner, newOwner, spec.refreshOwner, true);
+                            refresh(oldOwner, newOwner);
                         }
                         continue;
                     }
@@ -428,16 +446,7 @@ namespace dspx {
                     spec.sync(item, group.newSnapshot, true);
 
                     if ((group.membership || group.order) && spec.refreshOwner) {
-                        if (groups.size() == 1) {
-                            refreshUniqueOwner(oldOwner, newOwner, spec.refreshOwner, true);
-                        } else {
-                            for (auto *owner : {oldOwner, newOwner}) {
-                                if (owner && std::find(ownersToRefresh.begin(), ownersToRefresh.end(), owner) ==
-                                                 ownersToRefresh.end()) {
-                                    ownersToRefresh.push_back(owner);
-                                }
-                            }
-                        }
+                        refresh(oldOwner, newOwner);
                     }
 
                     if (group.membership) {
@@ -455,10 +464,8 @@ namespace dspx {
                         }
                     }
                 }
-                if (groups.size() > 1 && spec.refreshOwner) {
-                    for (auto *owner : ownersToRefresh) {
-                        spec.refreshOwner(owner, true);
-                    }
+                for (auto *owner : ownersToRefresh) {
+                    spec.refreshOwner(owner, true);
                 }
             };
             return TableBinding {
@@ -896,187 +903,6 @@ namespace dspx {
             };
         }
 
-        template <typename Owner, typename ItemValue>
-        struct DataArrayListBindingSpec {
-            dini::ListHandle list;
-            dini::ColumnHandle associationColumn;
-
-            std::function<Owner *(ModelPrivate &, const dini::Value &)> ownerForAssociationValue;
-            std::function<void(Owner *, int, int, const QList<ItemValue> &, bool)> applySplice;
-            std::function<void(Owner *, int, int, int, bool)> applyRotate;
-            std::function<ItemValue(const dini::ItemSnapshot &)> decodeItem;
-            std::function<bool(Owner *)> notificationsSuppressed;
-
-            std::function<void(Owner *, int, int, const QList<ItemValue> &)> aboutToSplice;
-            std::function<void(Owner *, int, int, const QList<ItemValue> &)> spliced;
-            std::function<void(Owner *, int, int, int)> aboutToRotate;
-            std::function<void(Owner *, int, int, int)> rotated;
-        };
-
-        template <typename Owner, typename ItemValue>
-        ListBinding makeDataArrayListBinding(DataArrayListBindingSpec<Owner, ItemValue> spec) {
-            auto suppressed = [spec](Owner *owner) {
-                return owner && spec.notificationsSuppressed && spec.notificationsSuppressed(owner);
-            };
-            auto spliceCache = [spec, suppressed](Owner *owner, int index, int length, const QList<ItemValue> &values) {
-                if (owner && spec.applySplice && !suppressed(owner)) {
-                    spec.applySplice(owner, index, length, values, true);
-                }
-            };
-            auto oneValue = [spec](const dini::ItemSnapshot &item) {
-                QList<ItemValue> values;
-                values.append(spec.decodeItem(item));
-                return values;
-            };
-            auto emitSplice = [spec, suppressed, spliceCache](Owner *owner, int index, int length, const QList<ItemValue> &values) {
-                if (!owner) {
-                    return;
-                }
-                const bool shouldNotify = !suppressed(owner);
-                if (shouldNotify && spec.aboutToSplice) {
-                    spec.aboutToSplice(owner, index, length, values);
-                }
-                spliceCache(owner, index, length, values);
-                if (shouldNotify && spec.spliced) {
-                    spec.spliced(owner, index, length, values);
-                }
-            };
-            return ListBinding {
-                .list = spec.list,
-                .itemInserted = [spec, spliceCache, oneValue](ModelPrivate &model, const dini::ItemInsertedChange &change) {
-                    if (!change.item.listAssociationValue.has_value()) {
-                        return;
-                    }
-                    auto *owner = spec.ownerForAssociationValue(model, change.item.listAssociationValue.value());
-                    const auto index = static_cast<int>(change.item.listIndex.value_or(0));
-                    spliceCache(owner, index, 0, oneValue(change.item));
-                },
-                .itemRemoved = [spec, emitSplice](ModelPrivate &model, const dini::ItemSnapshot &snapshot, bool) {
-                    if (!snapshot.listAssociationValue.has_value()) {
-                        return;
-                    }
-                    auto *owner = spec.ownerForAssociationValue(model, snapshot.listAssociationValue.value());
-                    const auto index = static_cast<int>(snapshot.listIndex.value_or(0));
-                    emitSplice(owner, index, 1, QList<ItemValue>());
-                },
-                .listInserted = [spec, emitSplice, oneValue](ModelPrivate &model, const dini::ListInsertedChange &change) {
-                    auto *owner = spec.ownerForAssociationValue(model, change.associationValue);
-                    emitSplice(owner, static_cast<int>(change.index), 0, oneValue(change.item));
-                },
-                .listRemoved = [spec, emitSplice](ModelPrivate &model, const dini::ListRemovedChange &change) {
-                    auto *owner = spec.ownerForAssociationValue(model, change.associationValue);
-                    emitSplice(owner, static_cast<int>(change.index), 1, QList<ItemValue>());
-                },
-                .columnUpdated = [spec, emitSplice, oneValue, spliceCache](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
-                    if (change.column == spec.associationColumn) {
-                        auto *oldOwner = spec.ownerForAssociationValue(model, change.oldValue);
-                        auto *newOwner = spec.ownerForAssociationValue(model, change.newValue);
-                        emitSplice(oldOwner, static_cast<int>(change.oldListIndex.value_or(0)), 1, QList<ItemValue>());
-                        const auto *eventSnapshot = currentEventSnapshot(model, change.itemId);
-                        if (newOwner && (eventSnapshot || getModelEngine(model)->contains(change.itemId))) {
-                            const auto item = eventSnapshot ? *eventSnapshot : getModelEngine(model)->read(change.itemId);
-                            emitSplice(newOwner, static_cast<int>(change.associationOptions.targetIndex.value_or(0)), 0, oneValue(item));
-                        }
-                        return;
-                    }
-                    const auto *eventSnapshot = currentEventSnapshot(model, change.itemId);
-                    if (!eventSnapshot && !getModelEngine(model)->contains(change.itemId)) {
-                        return;
-                    }
-                    const auto item = eventSnapshot ? *eventSnapshot : getModelEngine(model)->read(change.itemId);
-                    if (item.listAssociationValue.has_value()) {
-                        auto *owner = spec.ownerForAssociationValue(model, item.listAssociationValue.value());
-                        const auto index = static_cast<int>(item.listIndex.value_or(0));
-                        spliceCache(owner, index, 1, oneValue(item));
-                    }
-                },
-                .computedColumnUpdated = [spec, spliceCache, oneValue](ModelPrivate &model, const dini::ComputedColumnUpdatedChange &change) {
-                    const auto *eventSnapshot = currentEventSnapshot(model, change.itemId);
-                    if (!eventSnapshot && !getModelEngine(model)->contains(change.itemId)) {
-                        return;
-                    }
-                    const auto item = eventSnapshot ? *eventSnapshot : getModelEngine(model)->read(change.itemId);
-                    if (item.listAssociationValue.has_value()) {
-                        auto *owner = spec.ownerForAssociationValue(model, item.listAssociationValue.value());
-                        const auto index = static_cast<int>(item.listIndex.value_or(0));
-                        spliceCache(owner, index, 1, oneValue(item));
-                    }
-                },
-                .listRotated = [spec, suppressed](ModelPrivate &model, const dini::ListRotatedChange &change) {
-                    auto *owner = spec.ownerForAssociationValue(model, change.associationValue);
-                    if (!owner) {
-                        return;
-                    }
-                    const auto normalized = change.rotation.count == 0 ? 0 : ((change.rotation.offset % static_cast<std::ptrdiff_t>(change.rotation.count)) + static_cast<std::ptrdiff_t>(change.rotation.count)) % static_cast<std::ptrdiff_t>(change.rotation.count);
-                    const auto left = static_cast<int>(change.rotation.startIndex);
-                    const auto middle = static_cast<int>(change.rotation.startIndex + static_cast<std::size_t>(normalized));
-                    const auto right = static_cast<int>(change.rotation.startIndex + change.rotation.count);
-                    const bool shouldNotify = !suppressed(owner);
-                    if (shouldNotify && spec.aboutToRotate) {
-                        spec.aboutToRotate(owner, left, middle, right);
-                    }
-                    if (shouldNotify && spec.applyRotate) {
-                        spec.applyRotate(owner, left, middle, right, true);
-                    }
-                    if (shouldNotify && spec.rotated) {
-                        spec.rotated(owner, left, middle, right);
-                    }
-                },
-                .batchOperations = [spec, suppressed](ModelPrivate &model, const dini::ChangeSet &changeSet) {
-                    const auto &operations = changeSet.operations();
-                    if (operations.empty()) {
-                        return false;
-                    }
-
-                    const auto &firstPayload = operations.front().payload();
-                    const dini::Value *firstAssociation = nullptr;
-                    if (const auto *change = std::get_if<dini::ListInsertedChange>(&firstPayload);
-                        change && change->list == spec.list) {
-                        firstAssociation = &change->associationValue;
-                    } else if (const auto *change = std::get_if<dini::ListRemovedChange>(&firstPayload);
-                               change && change->list == spec.list) {
-                        firstAssociation = &change->associationValue;
-                    } else if (const auto *change = std::get_if<dini::ListRotatedChange>(&firstPayload);
-                               change && change->list == spec.list) {
-                        firstAssociation = &change->associationValue;
-                    }
-                    if (firstAssociation) {
-                        auto *firstOwner = spec.ownerForAssociationValue(model, *firstAssociation);
-                        if (suppressed(firstOwner)) {
-                            return true;
-                        }
-                    }
-
-                    std::optional<dini::Value> associationValue;
-                    for (const auto &operation : operations) {
-                        const dini::Value *operationAssociation = nullptr;
-                        const auto &payload = operation.payload();
-                        if (const auto *change = std::get_if<dini::ListInsertedChange>(&payload);
-                            change && change->list == spec.list) {
-                            operationAssociation = &change->associationValue;
-                        } else if (const auto *change = std::get_if<dini::ListRemovedChange>(&payload);
-                                   change && change->list == spec.list) {
-                            operationAssociation = &change->associationValue;
-                        } else if (const auto *change = std::get_if<dini::ListRotatedChange>(&payload);
-                                   change && change->list == spec.list) {
-                            operationAssociation = &change->associationValue;
-                        } else {
-                            return false;
-                        }
-
-                        if (!associationValue) {
-                            associationValue = *operationAssociation;
-                        } else if (*associationValue != *operationAssociation) {
-                            return false;
-                        }
-                    }
-
-                    auto *owner = spec.ownerForAssociationValue(model, *associationValue);
-                    return suppressed(owner);
-                },
-            };
-        }
-
         template <typename Factory>
         TableBinding makePolymorphicTableBinding(Factory factory) {
             return factory();
@@ -1100,10 +926,9 @@ namespace dspx {
         const TableBinding &phonemeTableBinding();
         const TableBinding &sourcesTableBinding();
         const ListBinding &trackListBinding();
-        const ListBinding &freeValueDataArrayBinding();
         const TableBinding &freeValueRelationTableBinding();
         const ListBinding &singerListBinding();
-        const ListBinding &vibratoPointDataArrayBinding();
+        const TableBinding &vibratoPointRelationTableBinding();
         const ListBinding &audioDSPListBinding();
 
         void syncAudioDSPColumns(AudioDSP *item, const dini::ItemSnapshot &snapshot, bool notify);
@@ -1130,10 +955,6 @@ namespace dspx {
         bool applySingerColumn(Singer *item, const dini::ColumnHandle &column, const dini::Value &value, bool notify);
         void syncSourcesColumns(Sources *item, const dini::ItemSnapshot &snapshot, bool notify);
         bool applySourcesColumn(Sources *item, const dini::ColumnHandle &column, const dini::Value &value, bool notify);
-        void applyVibratoPointDataColumn(Note *note,
-                                         const dini::ColumnHandle &column,
-                                         const dini::Value &value,
-                                         bool notify);
         void syncKeySignatureColumns(KeySignature *item, const dini::ItemSnapshot &snapshot, bool notify);
         bool applyKeySignatureColumn(KeySignature *item, const dini::ColumnHandle &column, const dini::Value &value, bool notify);
         void syncTempoColumns(Tempo *item, const dini::ItemSnapshot &snapshot, bool notify);

@@ -22,8 +22,7 @@ namespace dspx {
         DSPXMODEL_FORWARD_CONSTRUCTOR(FreeValueDataArray)
 
         Handle relationHandle() const;
-        dini::Value associationValue() const;
-        void refresh(bool notify, bool itemsChanged);
+        void refresh();
         void applySplice(int index, int length, const QList<QVariant> &values, bool notify);
         void applyRotate(int leftIndex, int middleIndex, int rightIndex, bool notify);
 

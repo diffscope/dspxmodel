@@ -170,7 +170,7 @@ namespace dspx {
             removeItem(firstItem());
         }
         for (const auto &source : notes) {
-            orm::createNoteFromOpenDSPX(singingClip()->model(), source, singingClip()->handle());
+            insertItem(orm::createNoteFromOpenDSPX(singingClip()->model(), source));
         }
     }
 
