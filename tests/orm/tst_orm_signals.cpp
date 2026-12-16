@@ -7,7 +7,11 @@
 #include <cstdint>
 #include <memory>
 
+#include <opendspx/param.h>
+
 #include <dspxmodelCore/Schema.h>
+#include <dspxmodelORM/AnchorNode.h>
+#include <dspxmodelORM/AnchorNodeSequence.h>
 #include <dspxmodelORM/AudioClip.h>
 #include <dspxmodelORM/ClipSequence.h>
 #include <dspxmodelORM/FreeValueDataArray.h>
@@ -41,6 +45,8 @@ private slots:
     void clipSequenceCountsResetOnTrackInsertionRollback();
     void undoInsertedNoteDoesNotReadRemovedItem();
     void undoDataArraySpliceEmitsSingleSignal();
+    void anchorImportPreservesOrderSignalsAndRecovery();
+    void singletonAnchorImportsCreateUndoStep();
 };
 
 void OrmSignalsTest::initTestCase() {
@@ -613,6 +619,112 @@ void OrmSignalsTest::undoDataArraySpliceEmitsSingleSignal() {
     QCOMPARE(vibratoPointsSpy.at(0).at(0).toInt(), 1);
     QCOMPARE(vibratoPointsSpy.at(0).at(1).toInt(), 3);
     QCOMPARE(vibratoPointsSpy.at(0).at(2).value<QList<QPointF>>(), QList<QPointF>());
+}
+
+void OrmSignalsTest::anchorImportPreservesOrderSignalsAndRecovery() {
+    OrmTestContext context;
+    Parameter *parameter = nullptr;
+    context.withTransaction([&] { parameter = context.model.createParameter(); });
+    context.document.engine()->clearUndoHistory();
+
+    QBuffer snapshot;
+    QBuffer log;
+    QVERIFY(snapshot.open(QIODevice::ReadWrite));
+    QVERIFY(log.open(QIODevice::ReadWrite));
+    context.document.writeSnapshot(&snapshot);
+    context.document.setCommitLogDevice(&log);
+
+    using Interpolation = opendspx::AnchorNode::Interpolation;
+    opendspx::Param input;
+    input.edited = {
+        std::make_shared<opendspx::ParamCurveAnchor>(100, std::vector<opendspx::AnchorNode> {
+            {Interpolation::Hermite, 0, 1000}, {Interpolation::Linear, 50, 1500},
+        }),
+        std::make_shared<opendspx::ParamCurveAnchor>(50, std::vector<opendspx::AnchorNode> {
+            {Interpolation::Linear, 0, 500}, {Interpolation::Hermite, 25, 750}, {Interpolation::Linear, 100, 9999},
+        }),
+    };
+
+    auto *sequence = parameter->anchorEdited();
+    QList<int> aboutToInsertPositions;
+    QList<int> insertedPositions;
+    {
+        QObject listener;
+        connect(sequence, &AnchorNodeSequence::itemAboutToInsert, &listener, [&](AnchorNode *node) {
+            QVERIFY(!node->anchorNodeSequence());
+            QVERIFY(!node->previousItem());
+            QVERIFY(!node->nextItem());
+            QCOMPARE(sequence->size(), aboutToInsertPositions.size());
+            aboutToInsertPositions.append(node->x());
+        });
+        connect(sequence, &AnchorNodeSequence::itemInserted, &listener, [&](AnchorNode *node) {
+            QCOMPARE(node->anchorNodeSequence(), sequence);
+            insertedPositions.append(node->x());
+            QCOMPARE(sequence->size(), insertedPositions.size());
+        });
+        context.withTransaction([&] { parameter->fromOpenDSPX(input); });
+    }
+    context.document.setCommitLogDevice(nullptr);
+    QCOMPARE(aboutToInsertPositions, (QList<int> {100, 150, 50, 75}));
+    QCOMPARE(insertedPositions, aboutToInsertPositions);
+
+    const auto verifySequence = [](AnchorNodeSequence *loaded) {
+        QCOMPARE(loaded->size(), 4);
+        const auto nodes = loaded->slice(0, 151);
+        QCOMPARE(nodes.size(), 4);
+        QCOMPARE(loaded->firstItem(), nodes.front());
+        QCOMPARE(loaded->lastItem(), nodes.back());
+        QCOMPARE(nodes[0]->x(), 50);
+        QCOMPARE(nodes[1]->x(), 75);
+        QCOMPARE(nodes[2]->x(), 100);
+        QCOMPARE(nodes[3]->x(), 150);
+        QCOMPARE(nodes[3]->y(), 1500);
+        QCOMPARE(nodes[0]->interpolationMode(), AnchorNode::Linear);
+        QCOMPARE(nodes[2]->interpolationMode(), AnchorNode::Hermite);
+        QCOMPARE(nodes[3]->interpolationMode(), AnchorNode::None);
+        for (qsizetype i = 0; i < nodes.size(); ++i) {
+            QCOMPARE(nodes[i]->previousItem(), i == 0 ? nullptr : nodes[i - 1]);
+            QCOMPARE(nodes[i]->nextItem(), i + 1 == nodes.size() ? nullptr : nodes[i + 1]);
+        }
+    };
+    verifySequence(sequence);
+    context.document.engine()->undo();
+    QCOMPARE(sequence->size(), 0);
+    context.document.engine()->redo();
+    verifySequence(sequence);
+
+    QVERIFY(snapshot.seek(0));
+    QVERIFY(log.seek(0));
+    std::unique_ptr<Document> restoredDocument(Document::restore(&snapshot, &log));
+    Model restoredModel(restoredDocument.get());
+    auto *restoredParameter = restoredModel.find<Parameter>(parameter->handle());
+    QVERIFY(restoredParameter);
+    verifySequence(restoredParameter->anchorEdited());
+}
+
+void OrmSignalsTest::singletonAnchorImportsCreateUndoStep() {
+    OrmTestContext context;
+    Parameter *parameter = nullptr;
+    context.withTransaction([&] { parameter = context.model.createParameter(); });
+    context.document.engine()->clearUndoHistory();
+
+    opendspx::Param input;
+    const auto curve = std::make_shared<opendspx::ParamCurveAnchor>(40, std::vector<opendspx::AnchorNode> {
+        {.y = 100},
+    });
+    input.edited = {curve};
+    input.transform = {curve};
+    context.withTransaction([&] { parameter->fromOpenDSPX(input); });
+    QCOMPARE(parameter->anchorEdited()->size(), 1);
+    QCOMPARE(parameter->anchorTransform()->size(), 1);
+    QCOMPARE(context.document.engine()->undoHistory().size(), std::size_t {1});
+
+    context.document.engine()->undo();
+    QCOMPARE(parameter->anchorEdited()->size(), 0);
+    QCOMPARE(parameter->anchorTransform()->size(), 0);
+    context.document.engine()->redo();
+    QCOMPARE(parameter->anchorEdited()->size(), 1);
+    QCOMPARE(parameter->anchorTransform()->size(), 1);
 }
 
 QTEST_GUILESS_MAIN(OrmSignalsTest)

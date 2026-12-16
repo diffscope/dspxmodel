@@ -2,6 +2,7 @@
 #include "AnchorNode_p.h"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <dini/engine.h>
@@ -18,6 +19,18 @@
 namespace dspx {
 
     namespace {
+
+        std::optional<AnchorNode::InterpolationMode> interpolationModeFromOpenDSPX(opendspx::AnchorNode::Interpolation interp) {
+            switch (interp) {
+                case opendspx::AnchorNode::Interpolation::None:
+                    return AnchorNode::None;
+                case opendspx::AnchorNode::Interpolation::Linear:
+                    return AnchorNode::Linear;
+                case opendspx::AnchorNode::Interpolation::Hermite:
+                    return AnchorNode::Hermite;
+            }
+            return std::nullopt;
+        }
 
         AnchorNodeSequence *anchorNodeOwnerFromAssociationValue(ModelPrivate &model, const dini::Value &value) {
             const auto relationHandle = orm::handleFromValue(value);
@@ -67,6 +80,23 @@ namespace dspx {
 
     namespace orm {
 
+        bool insertAnchorNodeFromOpenDSPX(AnchorNodeSequence *sequence, const opendspx::AnchorNode &source) {
+            auto *model = ModelPrivate::get(sequence->parameter()->model());
+            const auto association = AnchorNodeSequencePrivate::get(sequence)->associationValue();
+            // An insert into a nonempty sequence updates a neighbor as well. Keep
+            // the explicit attachment on an empty sequence so a transaction that
+            // imports several singleton sequences still creates an undo step.
+            const bool insertAttached = sequence->size() > 0 && !association.isNull();
+            const auto mode = interpolationModeFromOpenDSPX(source.interp).value_or(AnchorNode::None);
+            const auto id = model->requireTransaction()->insert(Schema::anchorNodeTable(), {
+                {Schema::anchorNodeParent().column(), insertAttached ? association : dini::Value::null()},
+                {Schema::anchorNodeInterpolationModeColumn(), dini::Value(static_cast<std::int64_t>(mode))},
+                {Schema::anchorNodeXColumn(), dini::Value(static_cast<std::int64_t>(source.x))},
+                {Schema::anchorNodeYColumn(), dini::Value(static_cast<std::int64_t>(source.y))},
+            });
+            return insertAttached || sequence->insertItem(model->ensure<AnchorNode>(handleFromId(id)));
+        }
+
         const OrderSpec &anchorNodeOrderSpec() {
             static const OrderSpec spec {{Schema::anchorNodeXColumn()}, true};
             return spec;
@@ -88,7 +118,20 @@ namespace dspx {
                 },
                 .setOwner = [](AnchorNode *item, AnchorNodeSequence *owner, bool notify) { AnchorNodePrivate::get(item)->setSequence(owner, notify); },
                 .refreshOwner = [](AnchorNodeSequence *owner, bool notify) { AnchorNodeSequencePrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](AnchorNodeSequence *owner, AnchorNode *item, AnchorNodeSequence *movedFrom) { emit owner->itemAboutToInsert(item, movedFrom); },
+                .itemAboutToInsert = [](AnchorNodeSequence *owner, AnchorNode *item, AnchorNodeSequence *movedFrom) {
+                    if (!movedFrom && item->anchorNodeSequence() == owner) {
+                        // Direct insertion materializes a fully initialized row.
+                        // Announce attachment with the same pre-insert placement
+                        // as when attaching an existing detached node.
+                        auto *data = AnchorNodePrivate::get(item);
+                        data->setPlacement({}, false);
+                        data->previousHandle = {};
+                        data->nextHandle = {};
+                        data->previous = nullptr;
+                        data->next = nullptr;
+                    }
+                    emit owner->itemAboutToInsert(item, movedFrom);
+                },
                 .itemInserted = [](AnchorNodeSequence *owner, AnchorNode *item, AnchorNodeSequence *movedFrom) { emit owner->itemInserted(item, movedFrom); },
                 .itemAboutToRemove = [](AnchorNodeSequence *owner, AnchorNode *item, AnchorNodeSequence *movedTo) { emit owner->itemAboutToRemove(item, movedTo); },
                 .itemRemoved = [](AnchorNodeSequence *owner, AnchorNode *item, AnchorNodeSequence *movedTo) { emit owner->itemRemoved(item, movedTo); },
@@ -212,16 +255,8 @@ namespace dspx {
     }
 
     void AnchorNode::fromOpenDSPX(const opendspx::AnchorNode &node) {
-        switch (node.interp) {
-            case opendspx::AnchorNode::Interpolation::None:
-                setInterpolationMode(None);
-                break;
-            case opendspx::AnchorNode::Interpolation::Linear:
-                setInterpolationMode(Linear);
-                break;
-            case opendspx::AnchorNode::Interpolation::Hermite:
-                setInterpolationMode(Hermite);
-                break;
+        if (auto mode = interpolationModeFromOpenDSPX(node.interp)) {
+            setInterpolationMode(*mode);
         }
         setX(node.x);
         setY(node.y);

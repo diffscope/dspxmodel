@@ -182,7 +182,7 @@ namespace dspx {
             array->splice(0, array->size(), values);
         }
 
-        void importAnchorCurves(AnchorNodeSequence *sequence, const std::vector<opendspx::ParamCurveRef> &curves, Model *model) {
+        void importAnchorCurves(AnchorNodeSequence *sequence, const std::vector<opendspx::ParamCurveRef> &curves) {
             std::unordered_set<int> insertedX;
             for (const auto &curveRef : curves) {
                 if (curveRef->type != opendspx::ParamCurve::Anchor) {
@@ -194,13 +194,9 @@ namespace dspx {
                     if (insertedX.contains(source.x)) {
                         continue;
                     }
-                    opendspx::AnchorNode target;
-                    target.interp = source.interp;
-                    target.x = source.x;
-                    target.y = source.y;
-                    auto *node = model->createAnchorNode();
-                    node->fromOpenDSPX(target);
-                    if (sequence->insertItem(node)) {
+                    if (orm::insertAnchorNodeFromOpenDSPX(sequence, {
+                            .interp = source.interp, .x = source.x, .y = source.y,
+                        })) {
                         insertedX.insert(source.x);
                     }
                 }
@@ -440,8 +436,8 @@ namespace dspx {
 
         applyFreeValues(freeTransform(), freeValuesFromOpenDSPX(parameter.transform));
         applyFreeValues(freeEdited(), freeValuesFromOpenDSPX(parameter.edited));
-        importAnchorCurves(anchorTransform(), parameter.transform, model());
-        importAnchorCurves(anchorEdited(), parameter.edited, model());
+        importAnchorCurves(anchorTransform(), parameter.transform);
+        importAnchorCurves(anchorEdited(), parameter.edited);
     }
 
 }

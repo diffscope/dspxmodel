@@ -23,6 +23,7 @@
 #include <dspxmodelORM/private/ORMUtils_p.h>
 
 namespace opendspx {
+    struct AnchorNode;
     struct Note;
     struct Phoneme;
 }
@@ -32,6 +33,7 @@ namespace dspx {
     class Model;
     class ModelPrivate;
     class AnchorNode;
+    class AnchorNodeSequence;
     class AudioClip;
     class AudioDSP;
     class Clip;
@@ -54,6 +56,7 @@ namespace dspx {
     namespace orm {
 
         dini::DocumentEngine *getModelEngine(ModelPrivate &model);
+        bool insertAnchorNodeFromOpenDSPX(AnchorNodeSequence *sequence, const opendspx::AnchorNode &source);
         Note *createNoteFromOpenDSPX(Model *model, const opendspx::Note &source);
         Phoneme *createPhonemeFromOpenDSPX(Model *model, const opendspx::Phoneme &source, Handle parentHandle);
         const dini::ItemSnapshot *currentEventSnapshot(ModelPrivate &model, dini::ItemId itemId);
