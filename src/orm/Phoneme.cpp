@@ -173,7 +173,7 @@ namespace dspx {
     }
 
     Phoneme::Phoneme(Handle handle, Model *model, PhonemeRole role)
-        : EntityObject(handle, model, model), d_ptr(new PhonemePrivate(this, role)) {
+        : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new PhonemePrivate(this, role)) {
     }
 
     Phoneme::~Phoneme() = default;
@@ -191,6 +191,9 @@ namespace dspx {
     void Phoneme::setLanguage(const QString &language) {
         Q_D(Phoneme);
         if (d->role == Original) {
+            if (ModelPrivate::get(model())->deferMutation(this, &Phoneme::setLanguage, language)) {
+                return;
+            }
             if (d->language == language) {
                 return;
             }
@@ -209,6 +212,9 @@ namespace dspx {
     void Phoneme::setStart(int start) {
         Q_D(Phoneme);
         if (d->role == Original) {
+            if (ModelPrivate::get(model())->deferMutation(this, &Phoneme::setStart, start)) {
+                return;
+            }
             if (d->start == start) {
                 return;
             }
@@ -227,6 +233,9 @@ namespace dspx {
     void Phoneme::setToken(const QString &token) {
         Q_D(Phoneme);
         if (d->role == Original) {
+            if (ModelPrivate::get(model())->deferMutation(this, &Phoneme::setToken, token)) {
+                return;
+            }
             if (d->token == token) {
                 return;
             }
@@ -245,6 +254,9 @@ namespace dspx {
     void Phoneme::setOnset(bool onset) {
         Q_D(Phoneme);
         if (d->role == Original) {
+            if (ModelPrivate::get(model())->deferMutation(this, &Phoneme::setOnset, onset)) {
+                return;
+            }
             if (d->onset == onset) {
                 return;
             }
@@ -292,6 +304,9 @@ namespace dspx {
     }
 
     void Phoneme::fromOpenDSPX(const opendspx::Phoneme &phoneme) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Phoneme::fromOpenDSPX, phoneme)) {
+            return;
+        }
         if (role() == Original) {
             setLanguage(QString::fromStdString(phoneme.language));
             setToken(QString::fromStdString(phoneme.token));

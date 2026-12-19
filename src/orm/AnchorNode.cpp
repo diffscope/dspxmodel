@@ -183,7 +183,7 @@ namespace dspx {
         }
     }
 
-    AnchorNode::AnchorNode(Handle handle, Model *model) : EntityObject(handle, model, model), d_ptr(new AnchorNodePrivate(this)) {
+    AnchorNode::AnchorNode(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new AnchorNodePrivate(this)) {
     }
 
     AnchorNode::~AnchorNode() = default;
@@ -255,6 +255,9 @@ namespace dspx {
     }
 
     void AnchorNode::fromOpenDSPX(const opendspx::AnchorNode &node) {
+        if (ModelPrivate::get(model())->deferMutation(this, &AnchorNode::fromOpenDSPX, node)) {
+            return;
+        }
         if (auto mode = interpolationModeFromOpenDSPX(node.interp)) {
             setInterpolationMode(*mode);
         }

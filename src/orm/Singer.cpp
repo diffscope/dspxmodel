@@ -242,7 +242,7 @@ namespace dspx {
         ModelPrivate::get(q->model())->update(q->handle(), Schema::singerWorkspaceColumn(), dini::Value(std::move(workspace)));
     }
 
-    Singer::Singer(Handle handle, Model *model) : EntityObject(handle, model, model), d_ptr(new SingerPrivate(this)) {
+    Singer::Singer(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new SingerPrivate(this)) {
     }
 
     Singer::~Singer() = default;
@@ -283,6 +283,9 @@ namespace dspx {
     }
 
     void Singer::fromOpenDSPX(const std::shared_ptr<opendspx::Singer> &singer) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Singer::fromOpenDSPX, singer)) {
+            return;
+        }
         if (!singer) {
             return;
         }
@@ -341,6 +344,9 @@ namespace dspx {
     }
 
     void SingleSinger::fromOpenDSPX(const opendspx::SingleSinger &singer) {
+        if (ModelPrivate::get(model())->deferMutation(this, &SingleSinger::fromOpenDSPX, singer)) {
+            return;
+        }
         fromOpenDSPXBase(singer);
         setId(QString::fromStdString(singer.id));
         OpenDSPXConversion::convertSingerFromOpenDSPX(this, singer);
@@ -385,6 +391,9 @@ namespace dspx {
     }
 
     void MixedSinger::fromOpenDSPX(const opendspx::MixedSinger &singer) {
+        if (ModelPrivate::get(model())->deferMutation(this, &MixedSinger::fromOpenDSPX, singer)) {
+            return;
+        }
         fromOpenDSPXBase(singer);
         QList<double> targetRatio;
         targetRatio.reserve(static_cast<qsizetype>(singer.ratio.size()));

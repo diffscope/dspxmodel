@@ -85,6 +85,9 @@ namespace dspx {
     }
 
     void SingingClip::setSources(Sources *sources) {
+        if (ModelPrivate::get(model())->deferMutation(this, &SingingClip::setSources, sources)) {
+            return;
+        }
         Q_D(SingingClip);
         if (sources && sources->model() != model()) {
             return;
@@ -127,6 +130,9 @@ namespace dspx {
     }
 
     void SingingClip::fromOpenDSPX(const opendspx::SingingClip &clip) {
+        if (ModelPrivate::get(model())->deferMutation(this, &SingingClip::fromOpenDSPX, clip)) {
+            return;
+        }
         fromOpenDSPXBase(clip);
         QString defaultLanguage;
         if (auto it = clip.workspace.find("diffscope"); it != clip.workspace.end()) {

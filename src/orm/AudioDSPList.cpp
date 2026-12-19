@@ -155,6 +155,9 @@ namespace dspx {
     }
 
     bool AudioDSPList::insertItem(int index, AudioDSP *item) {
+        if (auto *model = AudioDSPListPrivate::get(this)->model; model && ModelPrivate::get(model)->deferMutation(this, &AudioDSPList::insertItem, index, item)) {
+            return true;
+        }
         if (index < 0 || !item || item->audioDSPList()) {
             return false;
         }
@@ -174,6 +177,9 @@ namespace dspx {
     }
 
     AudioDSP *AudioDSPList::removeItem(int index) {
+        if (auto *model = AudioDSPListPrivate::get(this)->model; model && ModelPrivate::get(model)->deferMutation(this, &AudioDSPList::removeItem, index)) {
+            return nullptr;
+        }
         auto *audioDSP = item(index);
         if (!audioDSP) {
             return nullptr;
@@ -185,6 +191,9 @@ namespace dspx {
     }
 
     bool AudioDSPList::rotate(int leftIndex, int middleIndex, int rightIndex) {
+        if (auto *model = AudioDSPListPrivate::get(this)->model; model && ModelPrivate::get(model)->deferMutation(this, &AudioDSPList::rotate, leftIndex, middleIndex, rightIndex)) {
+            return true;
+        }
         if (leftIndex < 0 || middleIndex < leftIndex || rightIndex < middleIndex) {
             return false;
         }
@@ -215,6 +224,9 @@ namespace dspx {
     }
 
     void AudioDSPList::fromOpenDSPX(const stdc::json::Array &audioDSPs) {
+        if (auto *model = AudioDSPListPrivate::get(this)->model; model && ModelPrivate::get(model)->deferMutation(this, &AudioDSPList::fromOpenDSPX, audioDSPs)) {
+            return;
+        }
         Q_D(AudioDSPList);
         while (size() > 0) {
             removeItem(size() - 1);

@@ -100,7 +100,7 @@ namespace dspx {
         }
     }
 
-    Tempo::Tempo(Handle handle, Model *model) : EntityObject(handle, model, model), d_ptr(new TempoPrivate(this)) {
+    Tempo::Tempo(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new TempoPrivate(this)) {
     }
 
     Tempo::~Tempo() = default;
@@ -112,6 +112,9 @@ namespace dspx {
 
     void Tempo::setPosition(int position) {
         auto *modelData = ModelPrivate::get(model());
+        if (modelData->deferMutation(this, &Tempo::setPosition, position)) {
+            return;
+        }
         const auto itemId = orm::idFromHandle(handle());
         const auto snapshot = modelData->engine->read(itemId);
         const auto currentPosition = static_cast<int>(orm::snapshotValue(snapshot, Schema::tempoPositionColumn()).asInt64());
@@ -159,6 +162,9 @@ namespace dspx {
     }
 
     void Tempo::fromOpenDSPX(const opendspx::Tempo &tempo) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Tempo::fromOpenDSPX, tempo)) {
+            return;
+        }
         setPosition(tempo.pos);
         setValue(tempo.value);
     }

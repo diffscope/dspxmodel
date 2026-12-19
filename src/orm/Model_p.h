@@ -4,15 +4,19 @@
 #include <dspxmodelORM/Model.h>
 
 #include <cstdint>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <QHash>
+#include <QPointer>
 #include <QSet>
 
 #include <dini/types.h>
 #include <dini/event.h>
 #include <dini/engine.h>
+#include <dini/errors.h>
 #include <dini/transaction.h>
 
 #include <dspxmodelORM/private/ORMUtils_p.h>
@@ -51,6 +55,8 @@ namespace dspx {
     class ModelPrivate {
         Q_DECLARE_PUBLIC(Model)
     public:
+        class EntityGroup;
+
         ModelPrivate(Model *q, Document *document);
         ~ModelPrivate();
 
@@ -75,6 +81,66 @@ namespace dspx {
 
         bool isModelValue(const dini::Value &value) const;
         dini::Transaction *requireTransaction() const;
+        dini::Transaction *requireImmediateTransaction() const;
+        dini::Transaction *recordingTransaction() const;
+        QObject *entityParent();
+
+        template <typename Callback>
+        void applyMembershipGroup(Callback callback) {
+            auto *transaction = requireTransaction();
+            if (transaction->isApplyingBatch()) {
+                callback();
+                return;
+            }
+            transaction->beginBatch(dini::Transaction::BatchMode::Coalesced);
+            try {
+                callback();
+                transaction->applyBatch();
+            } catch (...) {
+                if (transaction->state() == dini::TransactionState::Active && transaction->isBatching()) {
+                    transaction->discardBatch();
+                }
+                throw;
+            }
+        }
+
+        template <typename Object, typename Result, typename... Args, typename... Values>
+        bool deferMutation(Object *object, Result (Object::*method)(Args...), Values &&...values) {
+            auto *transaction = recordingTransaction();
+            if (!transaction) {
+                return false;
+            }
+            transaction->deferBatchOperation(
+                [object = QPointer<Object>(object), method,
+                 arguments = std::make_tuple(captureMutationArgument(std::forward<Values>(values))...)](dini::Transaction &) {
+                    if (!object) {
+                        throw dini::TransactionError("batched ORM mutation target no longer exists");
+                    }
+                    std::apply([&](const auto &...args) {
+                        if constexpr (std::is_void_v<Result>) {
+                            ((*object).*method)(args()...);
+                        } else if (!((*object).*method)(args()...)) {
+                            throw dini::ConstraintError("batched ORM mutation was rejected");
+                        }
+                    }, arguments);
+                });
+            return true;
+        }
+
+        template <typename T>
+        static auto captureMutationArgument(T &&value) {
+            using Value = std::decay_t<T>;
+            if constexpr (std::is_pointer_v<Value>) {
+                return [object = QPointer<std::remove_pointer_t<Value>>(value), nonnull = value != nullptr]() -> Value {
+                    if (nonnull && !object) {
+                        throw dini::TransactionError("batched ORM mutation argument no longer exists");
+                    }
+                    return object.data();
+                };
+            } else {
+                return [argument = std::forward<T>(value)]() -> const Value & { return argument; };
+            }
+        }
 
         const orm::TableBinding *tableBinding(dini::ContainerId containerId) const;
         const orm::ListBinding *listBinding(dini::ContainerId containerId) const;
@@ -410,6 +476,9 @@ namespace dspx {
         TimeSignatureSequence *timeSignatures = nullptr;
         TrackList *tracks = nullptr;
         AudioDSPList *audioDSPs = nullptr;
+
+        std::vector<QPointer<EntityGroup>> entityGroups;
+        std::vector<QPointer<EntityGroup>> availableEntityGroups;
 
         std::vector<const orm::TableBinding *> tableBindings;
         std::vector<const orm::ListBinding *> listBindings;

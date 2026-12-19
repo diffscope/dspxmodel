@@ -127,6 +127,9 @@ namespace dspx {
     }
 
     bool ParameterMap::insertItem(const QString &key, Parameter *item) {
+        if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &ParameterMap::insertItem, key, item)) {
+            return true;
+        }
         if (!item || item->model() != singingClip()->model() || item->parameterMap()) {
             return false;
         }
@@ -138,6 +141,9 @@ namespace dspx {
     }
 
     bool ParameterMap::removeItem(const QString &key) {
+        if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &ParameterMap::removeItem, key)) {
+            return true;
+        }
         auto *parameter = item(key);
         if (!parameter) {
             return false;
@@ -150,6 +156,9 @@ namespace dspx {
     }
 
     bool ParameterMap::moveItem(const QString &key, ParameterMap *map, const QString &newKey) {
+        if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &ParameterMap::moveItem, key, map, newKey)) {
+            return true;
+        }
         auto *parameter = item(key);
         if (!parameter || !map || map->singingClip()->model() != singingClip()->model()) {
             return false;
@@ -174,6 +183,9 @@ namespace dspx {
     }
 
     void ParameterMap::fromOpenDSPX(const opendspx::Params &params) {
+        if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &ParameterMap::fromOpenDSPX, params)) {
+            return;
+        }
         const auto sourceKeys = keys();
         for (const auto &key : sourceKeys) {
             removeItem(key);

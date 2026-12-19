@@ -19,7 +19,7 @@ constexpr std::uint8_t bigDspxData[] = {
 #include "big_dspx.inc"
 };
 
-void BM_ModelFromOpenDspx(benchmark::State &state) {
+void importModel(benchmark::State &state, bool batched) {
     std::istringstream input(
         std::string(reinterpret_cast<const char *>(bigDspxData), sizeof(bigDspxData)),
         std::ios::binary | std::ios::in);
@@ -40,9 +40,19 @@ void BM_ModelFromOpenDspx(benchmark::State &state) {
             document.setTransaction(&transaction);
 
             state.ResumeTiming();
+            if (batched) {
+                transaction.beginBatch();
+            }
             model.fromOpenDSPX(openDspxModel);
+            if (batched) {
+                transaction.applyBatch();
+            }
             state.PauseTiming();
 
+            if (model.tracks()->size() != static_cast<int>(openDspxModel.content.tracks.size())) {
+                state.SkipWithError("Imported track count differs from the source");
+                return;
+            }
             benchmark::DoNotOptimize(model.tracks()->size());
             benchmark::ClobberMemory();
 
@@ -53,6 +63,15 @@ void BM_ModelFromOpenDspx(benchmark::State &state) {
     }
 }
 
+void BM_ModelFromOpenDspx(benchmark::State &state) {
+    importModel(state, false);
+}
+
+void BM_ModelFromOpenDspxBatched(benchmark::State &state) {
+    importModel(state, true);
+}
+
 BENCHMARK(BM_ModelFromOpenDspx);
+BENCHMARK(BM_ModelFromOpenDspxBatched);
 
 } // namespace

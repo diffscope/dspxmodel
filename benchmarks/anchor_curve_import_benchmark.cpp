@@ -61,7 +61,7 @@ std::vector<opendspx::ParamCurveRef> generateAnchorLayer(std::mt19937 &random) {
     return curves;
 }
 
-void BM_ImportAnchorCurves(benchmark::State &state) {
+void importAnchorCurves(benchmark::State &state, bool batched) {
     const auto editedLayers = state.range(0);
     const auto transformLayers = state.range(1);
     std::mt19937 random(1218);
@@ -88,8 +88,14 @@ void BM_ImportAnchorCurves(benchmark::State &state) {
             }
 
             state.ResumeTiming();
+            if (batched) {
+                transaction.beginBatch();
+            }
             for (std::size_t i = 0; i < source.size(); ++i) {
                 parameters[i]->fromOpenDSPX(source[i]);
+            }
+            if (batched) {
+                transaction.applyBatch();
             }
             state.PauseTiming();
 
@@ -111,8 +117,21 @@ void BM_ImportAnchorCurves(benchmark::State &state) {
     state.SetItemsProcessed(state.iterations() * (editedLayers + transformLayers) * nodesPerLayer);
 }
 
+void BM_ImportAnchorCurves(benchmark::State &state) {
+    importAnchorCurves(state, false);
+}
+
+void BM_ImportAnchorCurvesBatched(benchmark::State &state) {
+    importAnchorCurves(state, true);
+}
+
 // The largest case matches the sample's 47 edited and 31 transform layers.
 BENCHMARK(BM_ImportAnchorCurves)
+    ->ArgNames({"edited_layers", "transform_layers"})
+    ->Args({1, 0})
+    ->Args({1, 1})
+    ->Args({47, 31});
+BENCHMARK(BM_ImportAnchorCurvesBatched)
     ->ArgNames({"edited_layers", "transform_layers"})
     ->Args({1, 0})
     ->Args({1, 1})

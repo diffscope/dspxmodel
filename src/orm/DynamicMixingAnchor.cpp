@@ -145,7 +145,7 @@ namespace dspx {
     }
 
     DynamicMixingAnchor::DynamicMixingAnchor(Handle handle, Model *model)
-        : EntityObject(handle, model, model), d_ptr(new DynamicMixingAnchorPrivate(this)) {
+        : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new DynamicMixingAnchorPrivate(this)) {
     }
 
     DynamicMixingAnchor::~DynamicMixingAnchor() = default;
@@ -157,6 +157,9 @@ namespace dspx {
 
     void DynamicMixingAnchor::setPosition(int position) {
         auto *modelData = ModelPrivate::get(model());
+        if (modelData->deferMutation(this, &DynamicMixingAnchor::setPosition, position)) {
+            return;
+        }
         const auto itemId = orm::idFromHandle(handle());
         const auto snapshot = modelData->engine->read(itemId);
         const auto currentPosition = static_cast<int>(orm::snapshotValue(snapshot, Schema::dynamicMixingAnchorPositionColumn()).asInt64());
@@ -206,6 +209,9 @@ namespace dspx {
     }
 
     void DynamicMixingAnchor::fromOpenDSPX(const opendspx::DynamicMixingAnchor &anchor) {
+        if (ModelPrivate::get(model())->deferMutation(this, &DynamicMixingAnchor::fromOpenDSPX, anchor)) {
+            return;
+        }
         setPosition(anchor.pos);
         QList<double> targetRatio;
         targetRatio.reserve(static_cast<qsizetype>(anchor.ratio.size()));

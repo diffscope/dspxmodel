@@ -69,13 +69,13 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -123,6 +123,9 @@ namespace dspx {
     }
 
     bool TimeSignatureSequence::insertItem(TimeSignature *item) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TimeSignatureSequence::insertItem, item)) {
+            return true;
+        }
         if (!item || item->timeSignatureSequence()) {
             return false;
         }
@@ -132,6 +135,9 @@ namespace dspx {
     }
 
     bool TimeSignatureSequence::removeItem(TimeSignature *item) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TimeSignatureSequence::removeItem, item)) {
+            return true;
+        }
         if (!contains(item)) {
             return false;
         }
@@ -152,6 +158,9 @@ namespace dspx {
     }
 
     void TimeSignatureSequence::fromOpenDSPX(const std::vector<opendspx::TimeSignature> &timeSignatures) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TimeSignatureSequence::fromOpenDSPX, timeSignatures)) {
+            return;
+        }
         while (size() > 0) {
             removeItem(firstItem());
         }

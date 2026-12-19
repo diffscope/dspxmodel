@@ -171,6 +171,10 @@ namespace dspx {
                 .itemInserted = [](NoteSequence *owner, Note *item, NoteSequence *movedFrom) { emit owner->itemInserted(item, movedFrom); },
                 .itemAboutToRemove = [](NoteSequence *owner, Note *item, NoteSequence *movedTo) { emit owner->itemAboutToRemove(item, movedTo); },
                 .itemRemoved = [](NoteSequence *owner, Note *item, NoteSequence *movedTo) { emit owner->itemRemoved(item, movedTo); },
+                .itemsAboutToInsert = [](NoteSequence *owner, const QList<Note *> &items) { emit owner->itemsAboutToInsert(items); },
+                .itemsInserted = [](NoteSequence *owner, const QList<Note *> &items) { emit owner->itemsInserted(items); },
+                .itemsAboutToRemove = [](NoteSequence *owner, const QList<Note *> &items) { emit owner->itemsAboutToRemove(items); },
+                .itemsRemoved = [](NoteSequence *owner, const QList<Note *> &items) { emit owner->itemsRemoved(items); },
             });
             return binding;
         }
@@ -208,7 +212,7 @@ namespace dspx {
         ModelPrivate::get(q->model())->update(q->handle(), Schema::noteWorkspaceColumn(), dini::Value(std::move(workspace)));
     }
 
-    Note::Note(Handle handle, Model *model) : EntityObject(handle, model, model), d_ptr(new NotePrivate(this)) {
+    Note::Note(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new NotePrivate(this)) {
         Q_D(Note);
         d->originalPhonemes = PhonemeSequencePrivate::create(this, PhonemeSequence::Original);
         d->editedPhonemes = PhonemeSequencePrivate::create(this, PhonemeSequence::Edited);
@@ -286,6 +290,9 @@ namespace dspx {
     }
 
     void Note::setOriginalPronunciation(const QString &originalPronunciation) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Note::setOriginalPronunciation, originalPronunciation)) {
+            return;
+        }
         Q_D(Note);
         if (d->originalPronunciation == originalPronunciation) {
             return;
@@ -439,6 +446,9 @@ namespace dspx {
     }
 
     void Note::fromOpenDSPX(const opendspx::Note &note) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Note::fromOpenDSPX, note)) {
+            return;
+        }
         ModelPrivate::get(model())->update(handle(), noteValuesFromOpenDSPX(note));
         setOriginalPronunciation(QString::fromStdString(note.pronunciation.original));
         originalPhonemes()->fromOpenDSPX(note.phonemes.original);

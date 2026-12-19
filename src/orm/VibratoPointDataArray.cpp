@@ -248,6 +248,9 @@ namespace dspx {
     }
 
     bool VibratoPointDataArray::splice(int index, int length, const QList<QPointF> &values) {
+        if (ModelPrivate::get(note()->model())->deferMutation(this, &VibratoPointDataArray::splice, index, length, values)) {
+            return true;
+        }
         Q_D(VibratoPointDataArray);
         if (index < 0 || length < 0 || index > d->size || length > d->size - index ||
             values.size() > std::numeric_limits<int>::max() - (d->size - length)) {
@@ -269,6 +272,9 @@ namespace dspx {
     }
 
     bool VibratoPointDataArray::rotate(int first, int middle, int last) {
+        if (ModelPrivate::get(note()->model())->deferMutation(this, &VibratoPointDataArray::rotate, first, middle, last)) {
+            return true;
+        }
         Q_D(VibratoPointDataArray);
         if (first < 0 || middle < first || last < middle || last > d->size) {
             return false;
@@ -312,6 +318,9 @@ namespace dspx {
     }
 
     void VibratoPointDataArray::fromOpenDSPX(const std::vector<opendspx::ControlPoint> &points) {
+        if (ModelPrivate::get(note()->model())->deferMutation(this, &VibratoPointDataArray::fromOpenDSPX, points)) {
+            return;
+        }
         QList<QPointF> target;
         target.reserve(static_cast<qsizetype>(points.size()));
         for (const auto &point : points) {

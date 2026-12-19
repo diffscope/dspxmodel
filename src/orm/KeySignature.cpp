@@ -105,7 +105,7 @@ namespace dspx {
     }
 
     KeySignature::KeySignature(Handle handle, Model *model)
-        : EntityObject(handle, model, model), d_ptr(new KeySignaturePrivate(this)) {
+        : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new KeySignaturePrivate(this)) {
     }
 
     KeySignature::~KeySignature() = default;
@@ -117,6 +117,9 @@ namespace dspx {
 
     void KeySignature::setPosition(int position) {
         auto *modelData = ModelPrivate::get(model());
+        if (modelData->deferMutation(this, &KeySignature::setPosition, position)) {
+            return;
+        }
         const auto itemId = orm::idFromHandle(handle());
         const auto snapshot = modelData->engine->read(itemId);
         const auto currentPosition = static_cast<int>(orm::snapshotValue(snapshot, Schema::keySignaturePositionColumn()).asInt64());
@@ -184,6 +187,9 @@ namespace dspx {
     }
 
     void KeySignature::fromOpenDSPX(const stdc::json::Value &keySignature) {
+        if (ModelPrivate::get(model())->deferMutation(this, &KeySignature::fromOpenDSPX, keySignature)) {
+            return;
+        }
         if (auto v = conv::optionalChain(keySignature, "pos"); v.isInt() && v.toInt() >= 0) {
             setPosition(static_cast<int>(v.toInt()));
         }

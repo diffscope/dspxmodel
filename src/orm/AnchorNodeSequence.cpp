@@ -2,6 +2,7 @@
 #include "AnchorNodeSequence_p.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <utility>
 
@@ -18,14 +19,6 @@
 namespace dspx {
 
     namespace {
-
-        dini::QuerySpec orderedAnchorNodeQuery(Handle relationHandle,
-                                               dini::SortDirection direction = dini::SortDirection::Ascending) {
-            return dini::QuerySpec {
-                .filter = orm::parentFilter(Schema::anchorNodeParent(), relationHandle),
-                .sortKeys = orm::sortKeys(orm::anchorNodeOrderSpec(), direction),
-            };
-        }
 
         QList<AnchorNode *> anchorNodesFromView(ModelPrivate *model, const dini::View &view) {
             QList<AnchorNode *> result;
@@ -83,41 +76,11 @@ namespace dspx {
     void AnchorNodeSequencePrivate::refresh(bool notify) {
         Q_Q(AnchorNodeSequence);
         auto *modelData = ModelPrivate::get(parameter->model());
-        const auto relation = relationHandle();
-        if (!relation) {
-            const bool sizeChanged = size != 0;
-            const bool firstChanged = first != nullptr;
-            const bool lastChanged = last != nullptr;
-            size = 0;
-            first = nullptr;
-            last = nullptr;
-            if (!notify) {
-                return;
-            }
-            if (sizeChanged) {
-                emit q->sizeChanged(size);
-            }
-            if (firstChanged) {
-                emit q->firstItemChanged(first);
-            }
-            if (lastChanged) {
-                emit q->lastItemChanged(last);
-            }
-            return;
-        }
-        const auto view = modelData->engine->query(Schema::anchorNodeTable(), orderedAnchorNodeQuery(relation));
-        const auto newSize = static_cast<int>(view.count());
-        AnchorNode *newFirst = nullptr;
-        AnchorNode *newLast = nullptr;
-        if (auto firstSnapshot = orm::firstSnapshot(view)) {
-            newFirst = modelData->ensure<AnchorNode>(*firstSnapshot);
-        }
-        if (newSize > 0) {
-            const auto lastView = modelData->engine->query(Schema::anchorNodeTable(), orderedAnchorNodeQuery(relation, dini::SortDirection::Descending));
-            if (auto lastSnapshot = orm::firstSnapshot(lastView)) {
-                newLast = modelData->ensure<AnchorNode>(*lastSnapshot);
-            }
-        }
+        const auto group = modelData->engine->orderedGroup(Schema::anchorNodeOrderIndex(),
+                                                          std::array {associationValue()});
+        const auto newSize = static_cast<int>(group.count);
+        auto *newFirst = modelData->ensure<AnchorNode>(orm::handleFromId(group.first));
+        auto *newLast = modelData->ensure<AnchorNode>(orm::handleFromId(group.last));
 
         const bool sizeChanged = size != newSize;
         const bool firstChanged = first != newFirst;
@@ -130,13 +93,13 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -253,6 +216,9 @@ namespace dspx {
     }
 
     bool AnchorNodeSequence::insertItem(AnchorNode *item) {
+        if (ModelPrivate::get(parameter()->model())->deferMutation(this, &AnchorNodeSequence::insertItem, item)) {
+            return true;
+        }
         if (!item || item->model() != parameter()->model() || item->anchorNodeSequence()) {
             return false;
         }
@@ -268,6 +234,9 @@ namespace dspx {
     }
 
     bool AnchorNodeSequence::removeItem(AnchorNode *item) {
+        if (ModelPrivate::get(parameter()->model())->deferMutation(this, &AnchorNodeSequence::removeItem, item)) {
+            return true;
+        }
         if (!contains(item)) {
             return false;
         }
@@ -278,6 +247,9 @@ namespace dspx {
     }
 
     bool AnchorNodeSequence::moveItem(AnchorNode *item, AnchorNodeSequence *sequence) {
+        if (ModelPrivate::get(parameter()->model())->deferMutation(this, &AnchorNodeSequence::moveItem, item, sequence)) {
+            return true;
+        }
         if (!contains(item) || !sequence || sequence->parameter()->model() != parameter()->model() || sequence->contains(item)) {
             return false;
         }

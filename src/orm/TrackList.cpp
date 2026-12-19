@@ -139,6 +139,9 @@ namespace dspx {
     }
 
     bool TrackList::insertItem(int index, Track *item) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TrackList::insertItem, index, item)) {
+            return true;
+        }
         if (index < 0 || !item || item->trackList()) {
             return false;
         }
@@ -148,6 +151,9 @@ namespace dspx {
     }
 
     Track *TrackList::removeItem(int index) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TrackList::removeItem, index)) {
+            return nullptr;
+        }
         auto *track = item(index);
         if (!track) {
             return nullptr;
@@ -157,6 +163,9 @@ namespace dspx {
     }
 
     bool TrackList::rotate(int leftIndex, int middleIndex, int rightIndex) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TrackList::rotate, leftIndex, middleIndex, rightIndex)) {
+            return true;
+        }
         if (leftIndex < 0 || middleIndex < leftIndex || rightIndex < middleIndex) {
             return false;
         }
@@ -178,6 +187,9 @@ namespace dspx {
     }
 
     void TrackList::fromOpenDSPX(const std::vector<opendspx::Track> &tracks) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TrackList::fromOpenDSPX, tracks)) {
+            return;
+        }
         while (size() > 0) {
             removeItem(size() - 1);
         }

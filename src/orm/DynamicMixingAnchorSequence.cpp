@@ -97,13 +97,13 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -184,6 +184,9 @@ namespace dspx {
     }
 
     bool DynamicMixingAnchorSequence::insertItem(DynamicMixingAnchor *item) {
+        if (ModelPrivate::get(sources()->model())->deferMutation(this, &DynamicMixingAnchorSequence::insertItem, item)) {
+            return true;
+        }
         if (!item || item->model() != sources()->model() || item->dynamicMixingAnchorSequence()) {
             return false;
         }
@@ -192,6 +195,9 @@ namespace dspx {
     }
 
     bool DynamicMixingAnchorSequence::removeItem(DynamicMixingAnchor *item) {
+        if (ModelPrivate::get(sources()->model())->deferMutation(this, &DynamicMixingAnchorSequence::removeItem, item)) {
+            return true;
+        }
         if (!contains(item)) {
             return false;
         }
@@ -200,6 +206,9 @@ namespace dspx {
     }
 
     bool DynamicMixingAnchorSequence::moveItem(DynamicMixingAnchor *item, DynamicMixingAnchorSequence *sequence) {
+        if (ModelPrivate::get(sources()->model())->deferMutation(this, &DynamicMixingAnchorSequence::moveItem, item, sequence)) {
+            return true;
+        }
         if (!contains(item) || !sequence || sequence->sources()->model() != sources()->model() || sequence->contains(item)) {
             return false;
         }
@@ -221,6 +230,9 @@ namespace dspx {
     }
 
     void DynamicMixingAnchorSequence::fromOpenDSPX(const std::vector<opendspx::DynamicMixingAnchor> &anchors) {
+        if (ModelPrivate::get(sources()->model())->deferMutation(this, &DynamicMixingAnchorSequence::fromOpenDSPX, anchors)) {
+            return;
+        }
         while (size() > 0) {
             removeItem(firstItem());
         }

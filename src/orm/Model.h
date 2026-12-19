@@ -43,6 +43,11 @@ namespace dspx {
 
     /**
      * @brief Project model.
+     *
+     * During a dini transaction batch, setters and container edits leave getters and
+     * signals unchanged until application. Boolean mutation results acknowledge queuing;
+     * application rechecks the edit against the state produced by earlier writes.
+     * Create detached objects before starting a batch that edits or attaches them.
      */
     class DSPXMODEL_ORM_EXPORT Model : public EntityObject {
         Q_OBJECT
@@ -349,6 +354,9 @@ namespace dspx {
          * @post If successful, the item is removed from the model.
          */
         Q_INVOKABLE bool destroyItem(EntityObject *item);
+        /** Destroys a selection of persistent entities and their descendants as
+         * a group. Original (nonpersistent) phonemes use destroyItem. */
+        bool destroyItems(const QList<EntityObject *> &items);
 
         template <class T = EntityObject>
         T *find(Handle handle) {

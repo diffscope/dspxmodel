@@ -116,6 +116,10 @@ namespace dspx {
                 .itemInserted = [](ClipSequence *owner, Clip *item, ClipSequence *movedFrom) { emit owner->itemInserted(item, movedFrom); },
                 .itemAboutToRemove = [](ClipSequence *owner, Clip *item, ClipSequence *movedTo) { emit owner->itemAboutToRemove(item, movedTo); },
                 .itemRemoved = [](ClipSequence *owner, Clip *item, ClipSequence *movedTo) { emit owner->itemRemoved(item, movedTo); },
+                .itemsAboutToInsert = [](ClipSequence *owner, const QList<Clip *> &items) { emit owner->itemsAboutToInsert(items); },
+                .itemsInserted = [](ClipSequence *owner, const QList<Clip *> &items) { emit owner->itemsInserted(items); },
+                .itemsAboutToRemove = [](ClipSequence *owner, const QList<Clip *> &items) { emit owner->itemsAboutToRemove(items); },
+                .itemsRemoved = [](ClipSequence *owner, const QList<Clip *> &items) { emit owner->itemsRemoved(items); },
             });
             return binding;
         }
@@ -166,7 +170,7 @@ namespace dspx {
         ModelPrivate::get(q->model())->update(q->handle(), Schema::clipWorkspaceColumn(), dini::Value(std::move(workspace)));
     }
 
-    Clip::Clip(Handle handle, Model *model) : EntityObject(handle, model, model), d_ptr(new ClipPrivate(this)) {
+    Clip::Clip(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new ClipPrivate(this)) {
     }
 
     Clip::~Clip() = default;
@@ -295,6 +299,9 @@ namespace dspx {
     }
 
     void Clip::fromOpenDSPX(const std::shared_ptr<opendspx::Clip> &clip) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Clip::fromOpenDSPX, clip)) {
+            return;
+        }
         switch (clip->type) {
             case opendspx::Clip::Type::Audio:
                 if (auto *audio = qobject_cast<AudioClip *>(this)) {

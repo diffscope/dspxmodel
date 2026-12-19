@@ -62,6 +62,7 @@ namespace dspx {
         Q_INVOKABLE bool insertItem(int index, AudioDSP *item);
         /**
          * @brief Removes item.
+         * @note In a batch, the index is resolved during application and this call returns nullptr.
          * @pre The owner model has an active transaction.
          * @pre index >= 0.
          * @post If successful, size may change.

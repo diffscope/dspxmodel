@@ -1,4 +1,6 @@
 #include "Model.h"
+#include "NoteSequence.h"
+#include "ClipSequence.h"
 #include "Model_p.h"
 
 #include <algorithm>
@@ -9,6 +11,7 @@
 #include <utility>
 #include <variant>
 
+#include <QEvent>
 #include <QScopedValueRollback>
 
 #include <opendspx/model.h>
@@ -305,12 +308,63 @@ namespace dspx {
 
     }
 
+    class ModelPrivate::EntityGroup final : public QObject {
+    public:
+        explicit EntityGroup(ModelPrivate *model) : QObject(model->q_ptr), model(model) {
+        }
+
+        bool hasSpace() const {
+            return children().size() < capacity;
+        }
+
+        void stopTracking() {
+            model = nullptr;
+        }
+
+        bool available = true;
+
+    protected:
+        void childEvent(QChildEvent *event) override {
+            // ChildRemoved arrives after QObject has removed the child from its list.
+            if (event->removed() && model && !model->destroying && !available && hasSpace()) {
+                model->availableEntityGroups.emplace_back(this);
+                available = true;
+            }
+        }
+
+    private:
+        // QObject removes a child by searching its siblings during destruction.
+        static constexpr qsizetype capacity = 512;
+        ModelPrivate *model;
+    };
+
     ModelPrivate::ModelPrivate(Model *q, Document *document)
         : q_ptr(q), document(document), engine(document ? document->engine() : nullptr), modelHandle(q ? q->handle() : Handle {}) {
     }
 
     ModelPrivate::~ModelPrivate() {
         subscription.disconnect();
+    }
+
+    QObject *ModelPrivate::entityParent() {
+        while (!availableEntityGroups.empty()) {
+            auto *group = availableEntityGroups.back().data();
+            if (group && group->hasSpace()) {
+                return group;
+            }
+            if (group) {
+                group->available = false;
+            }
+            availableEntityGroups.pop_back();
+        }
+        auto *group = new EntityGroup(this);
+        entityGroups.emplace_back(group);
+        // Make room for every group to become available during deferred deletion.
+        if (availableEntityGroups.capacity() < entityGroups.size()) {
+            availableEntityGroups.reserve(entityGroups.capacity());
+        }
+        availableEntityGroups.emplace_back(group);
+        return group;
     }
 
     void ModelPrivate::initialize() {
@@ -371,6 +425,19 @@ namespace dspx {
         return transaction;
     }
 
+    dini::Transaction *ModelPrivate::requireImmediateTransaction() const {
+        auto *transaction = requireTransaction();
+        if (transaction->isBatching()) {
+            throw dini::TransactionError("create detached ORM objects before opening a batch");
+        }
+        return transaction;
+    }
+
+    dini::Transaction *ModelPrivate::recordingTransaction() const {
+        auto *transaction = document ? document->transaction() : nullptr;
+        return transaction && transaction->isBatching() ? transaction : nullptr;
+    }
+
     void ModelPrivate::restoreBinaryCaches(const dini::ChangeSet &changeSet) {
         QHash<dini::ItemId, const dini::ItemSnapshot *> inserted;
         QHash<dini::ItemId, dini::ContainerId> edited;
@@ -404,7 +471,73 @@ namespace dspx {
             return;
         }
         const auto &operations = event.changeSet.operations();
+        std::optional<orm::GroupedRemovalScope> removalScope;
+        QHash<NoteSequence *, QList<Note *>> removedNoteGroups;
+        QHash<ClipSequence *, QList<Clip *>> removedClipGroups;
+        if (event.groupedRemoval) {
+            removalScope.emplace();
+            for (const auto &operation : operations) {
+                const dini::ItemSnapshot *item = nullptr;
+                if (const auto *removed = std::get_if<dini::ItemRemovedChange>(&operation.payload())) item = &removed->item;
+                if (const auto *removed = std::get_if<dini::CascadeRemovedChange>(&operation.payload())) item = &removed->item;
+                if (!item) continue;
+                if (orm::isContainer(*item, Schema::noteTable())) {
+                    if (auto *note = find<Note>(orm::handleFromId(item->id)); note && note->noteSequence()) {
+                        removedNoteGroups[note->noteSequence()].append(note);
+                    }
+                } else if (orm::isContainer(*item, Schema::clipTable())) {
+                    if (auto *clip = find<Clip>(orm::handleFromId(item->id)); clip && clip->clipSequence()) {
+                        removedClipGroups[clip->clipSequence()].append(clip);
+                    }
+                }
+            }
+            for (auto it = removedNoteGroups.cbegin(); it != removedNoteGroups.cend(); ++it) emit it.key()->itemsAboutToRemove(it.value());
+            for (auto it = removedClipGroups.cbegin(); it != removedClipGroups.cend(); ++it) emit it.key()->itemsAboutToRemove(it.value());
+        }
+        if (event.coalesced) {
+            orm::ColumnNotificationScope notifications;
+            std::vector<dini::ColumnUpdatedChange> updates;
+            updates.reserve(operations.size());
+            for (const auto &operation : operations) {
+                if (const auto *change = std::get_if<dini::ColumnUpdatedChange>(&operation.payload())) {
+                    updates.push_back(*change);
+                } else if (const auto *change = std::get_if<dini::ComputedColumnUpdatedChange>(&operation.payload())) {
+                    updates.push_back({.itemId = change->itemId, .column = change->column,
+                                       .oldValue = change->oldValue, .newValue = change->newValue});
+                }
+            }
+            std::vector<bool> handled(updates.size(), false);
+            for (const auto *binding : tableBindings) {
+                if (!binding || !binding->columnUpdates) {
+                    continue;
+                }
+                std::vector<dini::ColumnUpdatedChange> bindingUpdates;
+                for (std::size_t i = 0; i < updates.size(); ++i) {
+                    if (updates[i].column.containerId() == binding->table.containerId()) {
+                        bindingUpdates.push_back(updates[i]);
+                        handled[i] = true;
+                    }
+                }
+                if (!bindingUpdates.empty()) {
+                    binding->columnUpdates(*this, bindingUpdates);
+                }
+            }
+            for (std::size_t i = 0; i < updates.size(); ++i) {
+                if (!handled[i]) {
+                    applyColumnUpdated(updates[i]);
+                }
+            }
+            notifications.flush();
+            return;
+        }
         if (operations.size() == 1) {
+            if (event.kind == dini::EventKind::AfterApply && event.origin == dini::EventOrigin::Normal &&
+                !applyingArrayEvent && !eventSnapshotOverridesActive) {
+                if (const auto *change = std::get_if<dini::ItemInsertedChange>(&operations.front().payload())) {
+                    applyItemInserted(*change);
+                    return;
+                }
+            }
             if (const auto *change = std::get_if<dini::ColumnUpdatedChange>(&operations.front().payload())) {
                 applyColumnUpdated(*change);
                 return;
@@ -536,6 +669,9 @@ namespace dspx {
         }
         flushColumnUpdates();
         clearEventSnapshotOverrides();
+        removalScope.reset();
+        for (auto it = removedNoteGroups.cbegin(); it != removedNoteGroups.cend(); ++it) emit it.key()->itemsRemoved(it.value());
+        for (auto it = removedClipGroups.cbegin(); it != removedClipGroups.cend(); ++it) emit it.key()->itemsRemoved(it.value());
     }
 
     const orm::TableBinding *ModelPrivate::tableBinding(dini::ContainerId containerId) const {
@@ -682,9 +818,18 @@ namespace dspx {
         Q_D(Model);
         d->destroying = true;
         d->subscription.disconnect();
-        for (auto *child : children()) {
-            if (auto *note = qobject_cast<Note *>(child)) {
-                PhonemeSequencePrivate::get(note->originalPhonemes())->clearOriginalItemsForModelDestruction();
+        const auto clearNotePhonemes = [](const QObjectList &objects) {
+            for (auto *child : objects) {
+                if (auto *note = qobject_cast<Note *>(child)) {
+                    PhonemeSequencePrivate::get(note->originalPhonemes())->clearOriginalItemsForModelDestruction();
+                }
+            }
+        };
+        clearNotePhonemes(children());
+        for (const auto &group : d->entityGroups) {
+            if (group) {
+                group->stopTracking();
+                clearNotePhonemes(group->children());
             }
         }
     }
@@ -866,6 +1011,9 @@ namespace dspx {
     }
 
     void Model::fromOpenDSPX(const opendspx::Model &model) {
+        if (ModelPrivate::get(this)->deferMutation(this, &Model::fromOpenDSPX, model)) {
+            return;
+        }
         Q_D(Model);
         d->setWorkspace(conv::serializeWorkspace(model.content.workspace));
         setProjectAuthor(QString::fromStdString(model.content.global.author));
@@ -904,7 +1052,7 @@ namespace dspx {
 
     Label *Model::createLabel() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::labelTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::labelTable(), {
             dini::ColumnValue {.column = Schema::labelParent().column(), .value = dini::Value::null()},
         });
         return d->ensure<Label>(orm::handleFromId(id));
@@ -912,7 +1060,7 @@ namespace dspx {
 
     KeySignature *Model::createKeySignature() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::keySignatureTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::keySignatureTable(), {
             dini::ColumnValue {.column = Schema::keySignatureParent().column(), .value = dini::Value::null()},
         });
         return d->ensure<KeySignature>(orm::handleFromId(id));
@@ -920,7 +1068,7 @@ namespace dspx {
 
     Tempo *Model::createTempo() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::tempoTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::tempoTable(), {
             dini::ColumnValue {.column = Schema::tempoParent().column(), .value = dini::Value::null()},
         });
         return d->ensure<Tempo>(orm::handleFromId(id));
@@ -928,7 +1076,7 @@ namespace dspx {
 
     TimeSignature *Model::createTimeSignature() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::timeSignatureTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::timeSignatureTable(), {
             dini::ColumnValue {.column = Schema::timeSignatureParent().column(), .value = dini::Value::null()},
         });
         return d->ensure<TimeSignature>(orm::handleFromId(id));
@@ -936,13 +1084,13 @@ namespace dspx {
 
     Track *Model::createTrack() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::trackList(), dini::Value::null(), 0, {{}}).front();
+        const auto id = d->requireImmediateTransaction()->insert(Schema::trackList(), dini::Value::null(), 0, {{}}).front();
         return d->ensure<Track>(orm::handleFromId(id));
     }
 
     AudioClip *Model::createAudioClip() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::clipTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::clipTable(), {
             dini::ColumnValue {.column = Schema::clipParent().column(), .value = dini::Value::null()},
         }, Schema::audioClipVariant());
         return d->ensure<AudioClip>(orm::handleFromId(id));
@@ -950,13 +1098,13 @@ namespace dspx {
 
     AudioDSP *Model::createAudioDSP() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::audioDSPList(), dini::Value::null(), 0, {{}}).front();
+        const auto id = d->requireImmediateTransaction()->insert(Schema::audioDSPList(), dini::Value::null(), 0, {{}}).front();
         return d->ensure<AudioDSP>(orm::handleFromId(id));
     }
 
     SingingClip *Model::createSingingClip() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::clipTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::clipTable(), {
             dini::ColumnValue {.column = Schema::clipParent().column(), .value = dini::Value::null()},
         }, Schema::singingClipVariant());
         return d->ensure<SingingClip>(orm::handleFromId(id));
@@ -964,7 +1112,7 @@ namespace dspx {
 
     Note *Model::createNote() {
         Q_D(Model);
-        auto *transaction = d->requireTransaction();
+        auto *transaction = d->requireImmediateTransaction();
         d->creatingNote = true;
         dini::ItemId id = 0;
         try {
@@ -982,7 +1130,7 @@ namespace dspx {
 
     Phoneme *Model::createPhoneme() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::phonemeTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::phonemeTable(), {
             dini::ColumnValue {.column = Schema::phonemeParent().column(), .value = dini::Value::null()},
         });
         return d->ensure<Phoneme>(orm::handleFromId(id));
@@ -990,6 +1138,9 @@ namespace dspx {
 
     Phoneme *Model::createOriginalPhoneme() {
         Q_D(Model);
+        if (d->recordingTransaction()) {
+            throw dini::TransactionError("create detached ORM objects before opening a batch");
+        }
         Handle handle;
         do {
             handle = Handle {originalPhonemeHandleFlag | d->nextOriginalPhonemeHandleId++};
@@ -1002,7 +1153,7 @@ namespace dspx {
 
     Parameter *Model::createParameter() {
         Q_D(Model);
-        auto *transaction = d->requireTransaction();
+        auto *transaction = d->requireImmediateTransaction();
         d->creatingParameterRelations = true;
         dini::ItemId id = 0;
         try {
@@ -1050,7 +1201,7 @@ namespace dspx {
 
     AnchorNode *Model::createAnchorNode() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::anchorNodeTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::anchorNodeTable(), {
             dini::ColumnValue {.column = Schema::anchorNodeParent().column(), .value = dini::Value::null()},
         });
         return d->ensure<AnchorNode>(orm::handleFromId(id));
@@ -1058,7 +1209,7 @@ namespace dspx {
 
     Sources *Model::createSources() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::sourcesTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::sourcesTable(), {
             dini::ColumnValue {.column = Schema::sourcesParent().column(), .value = dini::Value::null()},
         });
         return d->ensure<Sources>(orm::handleFromId(id));
@@ -1066,7 +1217,7 @@ namespace dspx {
 
     SingleSinger *Model::createSingleSinger() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::singerList(),
+        const auto id = d->requireImmediateTransaction()->insert(Schema::singerList(),
                                                         dini::Value::null(),
                                                         0,
                                                         {{.variant = Schema::singleSingerVariant()}}).front();
@@ -1075,7 +1226,7 @@ namespace dspx {
 
     MixedSinger *Model::createMixedSinger() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::singerList(),
+        const auto id = d->requireImmediateTransaction()->insert(Schema::singerList(),
                                                         dini::Value::null(),
                                                         0,
                                                         {{.variant = Schema::mixedSingerVariant()}}).front();
@@ -1084,7 +1235,7 @@ namespace dspx {
 
     DynamicMixingAnchor *Model::createDynamicMixingAnchor() {
         Q_D(Model);
-        const auto id = d->requireTransaction()->insert(Schema::dynamicMixingAnchorTable(), {
+        const auto id = d->requireImmediateTransaction()->insert(Schema::dynamicMixingAnchorTable(), {
             dini::ColumnValue {.column = Schema::dynamicMixingAnchorParent().column(), .value = dini::Value::null()},
         });
         return d->ensure<DynamicMixingAnchor>(orm::handleFromId(id));
@@ -1092,6 +1243,9 @@ namespace dspx {
 
     bool Model::destroyItem(EntityObject *item) {
         Q_D(Model);
+        if (d->deferMutation(this, &Model::destroyItem, item)) {
+            return true;
+        }
         if (!item || item->model() != this || !item->handle()) {
             return false;
         }
@@ -1107,6 +1261,19 @@ namespace dspx {
             return true;
         }
         d->requireTransaction()->remove(orm::idFromHandle(item->handle()));
+        return true;
+    }
+
+    bool Model::destroyItems(const QList<EntityObject *> &items) {
+        Q_D(Model);
+        std::vector<dini::ItemId> ids;
+        ids.reserve(items.size());
+        for (auto *item : items) {
+            if (!item || item->model() != this || !item->handle()) return false;
+            if (auto *phoneme = qobject_cast<Phoneme *>(item); phoneme && phoneme->role() == Phoneme::Original) return false;
+            ids.push_back(orm::idFromHandle(item->handle()));
+        }
+        d->requireTransaction()->removeMany(std::move(ids));
         return true;
     }
 

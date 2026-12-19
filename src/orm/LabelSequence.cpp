@@ -69,13 +69,13 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -122,6 +122,9 @@ namespace dspx {
     }
 
     bool LabelSequence::insertItem(Label *item) {
+        if (ModelPrivate::get(model())->deferMutation(this, &LabelSequence::insertItem, item)) {
+            return true;
+        }
         if (!item || item->labelSequence()) {
             return false;
         }
@@ -131,6 +134,9 @@ namespace dspx {
     }
 
     bool LabelSequence::removeItem(Label *item) {
+        if (ModelPrivate::get(model())->deferMutation(this, &LabelSequence::removeItem, item)) {
+            return true;
+        }
         if (!contains(item)) {
             return false;
         }
@@ -151,6 +157,9 @@ namespace dspx {
     }
 
     void LabelSequence::fromOpenDSPX(const std::vector<opendspx::Label> &labels) {
+        if (ModelPrivate::get(model())->deferMutation(this, &LabelSequence::fromOpenDSPX, labels)) {
+            return;
+        }
         while (size() > 0) {
             removeItem(firstItem());
         }

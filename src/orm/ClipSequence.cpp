@@ -85,19 +85,19 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (audioClipCountChanged) {
-            emit q->audioClipCountChanged(audioClipCount);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->audioClipCountChanged(sequence->audioClipCount()); });
         }
         if (singingClipCountChanged) {
-            emit q->singingClipCountChanged(singingClipCount);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->singingClipCountChanged(sequence->singingClipCount()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -158,6 +158,16 @@ namespace dspx {
     }
 
     bool ClipSequence::insertItem(Clip *item) {
+        auto *model = ModelPrivate::get(track()->model());
+        if (auto *transaction = model->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && item->model() == track()->model()) {
+            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::clipParent().column(),
+                                           dini::Value::null(), orm::valueFromHandle(track()->handle()));
+            return true;
+        }
+        if (ModelPrivate::get(track()->model())->deferMutation(this, &ClipSequence::insertItem, item)) {
+            return true;
+        }
         if (!item || item->clipSequence()) {
             return false;
         }
@@ -166,6 +176,16 @@ namespace dspx {
     }
 
     bool ClipSequence::removeItem(Clip *item) {
+        auto *model = ModelPrivate::get(track()->model());
+        if (auto *transaction = model->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && item->model() == track()->model()) {
+            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::clipParent().column(),
+                                           orm::valueFromHandle(track()->handle()), dini::Value::null());
+            return true;
+        }
+        if (ModelPrivate::get(track()->model())->deferMutation(this, &ClipSequence::removeItem, item)) {
+            return true;
+        }
         if (!contains(item)) {
             return false;
         }
@@ -174,6 +194,17 @@ namespace dspx {
     }
 
     bool ClipSequence::moveItem(Clip *item, ClipSequence *sequence) {
+        auto *model = ModelPrivate::get(track()->model());
+        if (auto *transaction = model->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && sequence && sequence != this &&
+            item->model() == track()->model() && sequence->track()->model() == track()->model()) {
+            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::clipParent().column(),
+                                           orm::valueFromHandle(track()->handle()), orm::valueFromHandle(sequence->track()->handle()));
+            return true;
+        }
+        if (ModelPrivate::get(track()->model())->deferMutation(this, &ClipSequence::moveItem, item, sequence)) {
+            return true;
+        }
         if (!contains(item) || !sequence || sequence->contains(item)) {
             return false;
         }
@@ -192,10 +223,20 @@ namespace dspx {
     }
 
     void ClipSequence::fromOpenDSPX(const std::vector<std::shared_ptr<opendspx::Clip>> &clips) {
-        while (size() > 0) {
-            removeItem(firstItem());
+        if (ModelPrivate::get(track()->model())->deferMutation(this, &ClipSequence::fromOpenDSPX, clips)) {
+            return;
+        }
+        auto *modelData = ModelPrivate::get(track()->model());
+        const auto range = asRange();
+        const QList<Clip *> removed(range.begin(), range.end());
+        if (!removed.isEmpty()) {
+            modelData->applyMembershipGroup([&] {
+                for (auto *clip : removed) removeItem(clip);
+            });
         }
 
+        QList<Clip *> inserted;
+        inserted.reserve(static_cast<qsizetype>(clips.size()));
         for (const auto &source : clips) {
             if (!source) {
                 continue;
@@ -204,16 +245,21 @@ namespace dspx {
                 case opendspx::Clip::Type::Audio: {
                     auto *clip = track()->model()->createAudioClip();
                     clip->fromOpenDSPX(*static_cast<const opendspx::AudioClip *>(source.get()));
-                    insertItem(clip);
+                    inserted.append(clip);
                     break;
                 }
                 case opendspx::Clip::Type::Singing: {
                     auto *clip = track()->model()->createSingingClip();
                     clip->fromOpenDSPX(*static_cast<const opendspx::SingingClip *>(source.get()));
-                    insertItem(clip);
+                    inserted.append(clip);
                     break;
                 }
             }
+        }
+        if (!inserted.isEmpty()) {
+            modelData->applyMembershipGroup([&] {
+                for (auto *clip : inserted) insertItem(clip);
+            });
         }
     }
 

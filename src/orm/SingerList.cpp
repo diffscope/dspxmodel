@@ -21,6 +21,16 @@ namespace dspx {
 
     namespace {
 
+        ModelPrivate *modelFor(const SingerList *list) {
+            if (auto *sources = list->sources()) {
+                return ModelPrivate::get(sources->model());
+            }
+            if (auto *singer = list->mixedSinger()) {
+                return ModelPrivate::get(singer->model());
+            }
+            return nullptr;
+        }
+
         QList<Singer *> singersFromView(ModelPrivate *model, const dini::View &view) {
             QList<Singer *> result;
             for (const auto &snapshot : view.toVector()) {
@@ -151,6 +161,9 @@ namespace dspx {
     }
 
     bool SingerList::insertItem(int index, Singer *item) {
+        if (auto *model = modelFor(this); model && model->deferMutation(this, &SingerList::insertItem, index, item)) {
+            return true;
+        }
         if (index < 0 || !item || item->singerList()) {
             return false;
         }
@@ -171,6 +184,9 @@ namespace dspx {
     }
 
     Singer *SingerList::removeItem(int index) {
+        if (auto *model = modelFor(this); model && model->deferMutation(this, &SingerList::removeItem, index)) {
+            return nullptr;
+        }
         auto *singer = item(index);
         if (!singer) {
             return nullptr;
@@ -180,6 +196,9 @@ namespace dspx {
     }
 
     bool SingerList::moveItem(int index, SingerList *list, int newIndex) {
+        if (auto *model = modelFor(this); model && model->deferMutation(this, &SingerList::moveItem, index, list, newIndex)) {
+            return true;
+        }
         if (newIndex < 0 || !list) {
             return false;
         }
@@ -203,6 +222,9 @@ namespace dspx {
     }
 
     bool SingerList::rotate(int leftIndex, int middleIndex, int rightIndex) {
+        if (auto *model = modelFor(this); model && model->deferMutation(this, &SingerList::rotate, leftIndex, middleIndex, rightIndex)) {
+            return true;
+        }
         if (leftIndex < 0 || middleIndex < leftIndex || rightIndex < middleIndex) {
             return false;
         }
@@ -239,6 +261,9 @@ namespace dspx {
     }
 
     void SingerList::fromOpenDSPX(const std::vector<std::shared_ptr<opendspx::Singer>> &singers) {
+        if (auto *model = modelFor(this); model && model->deferMutation(this, &SingerList::fromOpenDSPX, singers)) {
+            return;
+        }
         while (size() > 0) {
             removeItem(0);
         }

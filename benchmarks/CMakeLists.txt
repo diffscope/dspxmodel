@@ -17,6 +17,8 @@ target_compile_features(dspxmodelBenchmarks PRIVATE cxx_std_20)
 target_link_libraries(dspxmodelBenchmarks PRIVATE
     dspxmodelCore
     dspxmodelORM
+    dspxmodelSelectionModel
+    dspxmodelPropertyMapper
     Qt6::Core
     benchmark::benchmark
     benchmark::benchmark_main

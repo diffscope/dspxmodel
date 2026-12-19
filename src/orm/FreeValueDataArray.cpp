@@ -239,6 +239,9 @@ namespace dspx {
     }
 
     bool FreeValueDataArray::splice(int index, int length, const QList<QVariant> &values) {
+        if (ModelPrivate::get(parameter()->model())->deferMutation(this, &FreeValueDataArray::splice, index, length, values)) {
+            return true;
+        }
         Q_D(FreeValueDataArray);
         if (index < 0 || length < 0 || index > d->size || length > d->size - index ||
             values.size() > std::numeric_limits<int>::max() - (d->size - length)) {
@@ -273,6 +276,9 @@ namespace dspx {
     }
 
     bool FreeValueDataArray::rotate(int first, int middle, int last) {
+        if (ModelPrivate::get(parameter()->model())->deferMutation(this, &FreeValueDataArray::rotate, first, middle, last)) {
+            return true;
+        }
         Q_D(FreeValueDataArray);
         if (first < 0 || middle < first || last < middle || last > d->size) {
             return false;

@@ -1,6 +1,8 @@
 #include "NoteSequence.h"
 #include "NoteSequence_p.h"
 
+#include <array>
+
 #include <algorithm>
 #include <cstdint>
 #include <utility>
@@ -22,13 +24,6 @@ namespace dspx {
 
     namespace {
 
-        dini::QuerySpec orderedNoteQuery(Handle singingClipHandle, dini::SortDirection direction = dini::SortDirection::Ascending) {
-            return dini::QuerySpec {
-                .filter = orm::parentFilter(Schema::noteParent(), singingClipHandle),
-                .sortKeys = orm::sortKeys(orm::noteOrderSpec(), direction),
-            };
-        }
-
         QList<Note *> notesFromView(ModelPrivate *model, const dini::View &view) {
             QList<Note *> result;
             for (const auto &snapshot : view.toVector()) {
@@ -47,19 +42,11 @@ namespace dspx {
     void NoteSequencePrivate::refresh(bool notify) {
         Q_Q(NoteSequence);
         auto *modelData = ModelPrivate::get(singingClip->model());
-        const auto view = modelData->engine->query(Schema::noteTable(), orderedNoteQuery(singingClip->handle()));
-        const auto newSize = static_cast<int>(view.count());
-        Note *newFirst = nullptr;
-        Note *newLast = nullptr;
-        if (auto firstSnapshot = orm::firstSnapshot(view)) {
-            newFirst = modelData->ensure<Note>(*firstSnapshot);
-        }
-        if (newSize > 0) {
-            const auto lastView = modelData->engine->query(Schema::noteTable(), orderedNoteQuery(singingClip->handle(), dini::SortDirection::Descending));
-            if (auto lastSnapshot = orm::firstSnapshot(lastView)) {
-                newLast = modelData->ensure<Note>(*lastSnapshot);
-            }
-        }
+        const auto group = modelData->engine->orderedGroup(Schema::noteOrderIndex(),
+                                                          std::array {orm::valueFromHandle(singingClip->handle())});
+        const auto newSize = static_cast<int>(group.count);
+        auto *newFirst = modelData->ensure<Note>(orm::handleFromId(group.first));
+        auto *newLast = modelData->ensure<Note>(orm::handleFromId(group.last));
 
         const bool sizeChanged = size != newSize;
         const bool firstChanged = first != newFirst;
@@ -72,13 +59,13 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -129,6 +116,16 @@ namespace dspx {
     }
 
     bool NoteSequence::insertItem(Note *item) {
+        auto *model = ModelPrivate::get(singingClip()->model());
+        if (auto *transaction = model->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && item->model() == singingClip()->model()) {
+            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::noteParent().column(),
+                                           dini::Value::null(), orm::valueFromHandle(singingClip()->handle()));
+            return true;
+        }
+        if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &NoteSequence::insertItem, item)) {
+            return true;
+        }
         if (!item || item->noteSequence()) {
             return false;
         }
@@ -137,6 +134,16 @@ namespace dspx {
     }
 
     bool NoteSequence::removeItem(Note *item) {
+        auto *model = ModelPrivate::get(singingClip()->model());
+        if (auto *transaction = model->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && item->model() == singingClip()->model()) {
+            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::noteParent().column(),
+                                           orm::valueFromHandle(singingClip()->handle()), dini::Value::null());
+            return true;
+        }
+        if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &NoteSequence::removeItem, item)) {
+            return true;
+        }
         if (!contains(item)) {
             return false;
         }
@@ -145,6 +152,17 @@ namespace dspx {
     }
 
     bool NoteSequence::moveItem(Note *item, NoteSequence *sequence) {
+        auto *model = ModelPrivate::get(singingClip()->model());
+        if (auto *transaction = model->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && sequence && sequence != this &&
+            item->model() == singingClip()->model() && sequence->singingClip()->model() == singingClip()->model()) {
+            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::noteParent().column(),
+                                           orm::valueFromHandle(singingClip()->handle()), orm::valueFromHandle(sequence->singingClip()->handle()));
+            return true;
+        }
+        if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &NoteSequence::moveItem, item, sequence)) {
+            return true;
+        }
         if (!contains(item) || !sequence || sequence->contains(item)) {
             return false;
         }
@@ -166,11 +184,26 @@ namespace dspx {
     }
 
     void NoteSequence::fromOpenDSPX(const std::vector<opendspx::Note> &notes) {
-        while (size() > 0) {
-            removeItem(firstItem());
+        if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &NoteSequence::fromOpenDSPX, notes)) {
+            return;
         }
+        auto *modelData = ModelPrivate::get(singingClip()->model());
+        const auto range = asRange();
+        const QList<Note *> removed(range.begin(), range.end());
+        if (!removed.isEmpty()) {
+            modelData->applyMembershipGroup([&] {
+                for (auto *note : removed) removeItem(note);
+            });
+        }
+        QList<Note *> inserted;
+        inserted.reserve(static_cast<qsizetype>(notes.size()));
         for (const auto &source : notes) {
-            insertItem(orm::createNoteFromOpenDSPX(singingClip()->model(), source));
+            inserted.append(orm::createNoteFromOpenDSPX(singingClip()->model(), source));
+        }
+        if (!inserted.isEmpty()) {
+            modelData->applyMembershipGroup([&] {
+                for (auto *note : inserted) insertItem(note);
+            });
         }
     }
 

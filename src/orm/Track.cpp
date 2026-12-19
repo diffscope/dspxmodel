@@ -72,7 +72,7 @@ namespace dspx {
         ModelPrivate::get(q->model())->update(q->handle(), Schema::trackWorkspaceColumn(), dini::Value(std::move(workspace)));
     }
 
-    Track::Track(Handle handle, Model *model) : EntityObject(handle, model, model), d_ptr(new TrackPrivate(this)) {
+    Track::Track(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new TrackPrivate(this)) {
         Q_D(Track);
         d->clips = ClipSequencePrivate::create(this);
         ClipSequencePrivate::get(d->clips)->refresh(false);
@@ -181,6 +181,9 @@ namespace dspx {
     }
 
     void Track::fromOpenDSPX(const opendspx::Track &track) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Track::fromOpenDSPX, track)) {
+            return;
+        }
         Q_D(Track);
         d->setWorkspace(conv::serializeWorkspace(track.workspace));
         setName(QString::fromStdString(track.name));

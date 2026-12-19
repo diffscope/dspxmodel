@@ -69,13 +69,13 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -122,6 +122,9 @@ namespace dspx {
     }
 
     bool TempoSequence::insertItem(Tempo *item) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TempoSequence::insertItem, item)) {
+            return true;
+        }
         if (!item || item->tempoSequence()) {
             return false;
         }
@@ -131,6 +134,9 @@ namespace dspx {
     }
 
     bool TempoSequence::removeItem(Tempo *item) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TempoSequence::removeItem, item)) {
+            return true;
+        }
         if (!contains(item)) {
             return false;
         }
@@ -151,6 +157,9 @@ namespace dspx {
     }
 
     void TempoSequence::fromOpenDSPX(const std::vector<opendspx::Tempo> &tempos) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TempoSequence::fromOpenDSPX, tempos)) {
+            return;
+        }
         while (size() > 0) {
             removeItem(firstItem());
         }

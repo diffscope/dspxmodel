@@ -141,7 +141,7 @@ namespace dspx {
     SourcesPrivate::SourcesPrivate(Sources *q) : q_ptr(q) {
     }
 
-    Sources::Sources(Handle handle, Model *model) : EntityObject(handle, model, model), d_ptr(new SourcesPrivate(this)) {
+    Sources::Sources(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new SourcesPrivate(this)) {
         Q_D(Sources);
         d->singers = SingerListPrivate::create(this);
         d->dynamicMixingAnchors = DynamicMixingAnchorSequencePrivate::create(this);
@@ -184,6 +184,9 @@ namespace dspx {
     }
 
     void Sources::fromOpenDSPX(const opendspx::Sources &sources) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Sources::fromOpenDSPX, sources)) {
+            return;
+        }
         setCategory(QString::fromStdString(sources.category));
         dynamicMixingAnchors()->fromOpenDSPX(sources.mix);
         singers()->fromOpenDSPX(sources.singers);

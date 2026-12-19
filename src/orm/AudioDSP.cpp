@@ -142,7 +142,7 @@ namespace dspx {
     }
 
     AudioDSP::AudioDSP(Handle handle, Model *model)
-        : EntityObject(handle, model, model), d_ptr(new AudioDSPPrivate(this)) {
+        : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new AudioDSPPrivate(this)) {
     }
 
     AudioDSP::~AudioDSP() = default;
@@ -188,6 +188,9 @@ namespace dspx {
     }
 
     void AudioDSP::fromOpenDSPX(const stdc::json::Object &audioDSP) {
+        if (ModelPrivate::get(model())->deferMutation(this, &AudioDSP::fromOpenDSPX, audioDSP)) {
+            return;
+        }
         if (auto it = audioDSP.find("id"); it != audioDSP.end() && it->second.isString()) {
             setId(QString::fromStdString(it->second.toString()));
         }

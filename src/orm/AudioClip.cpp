@@ -173,6 +173,9 @@ namespace dspx {
     }
 
     void AudioClip::fromOpenDSPX(const opendspx::AudioClip &clip) {
+        if (ModelPrivate::get(model())->deferMutation(this, &AudioClip::fromOpenDSPX, clip)) {
+            return;
+        }
         auto baseClip = clip;
         if (auto it = baseClip.workspace.find("diffscope"); it != baseClip.workspace.end()) {
             it->second.erase("audio");

@@ -364,7 +364,7 @@ namespace dspx {
         }
     }
 
-    Parameter::Parameter(Handle handle, Model *model) : EntityObject(handle, model, model), d_ptr(new ParameterPrivate(this)) {
+    Parameter::Parameter(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new ParameterPrivate(this)) {
         Q_D(Parameter);
         d->original = FreeValueDataArrayPrivate::create(this, FreeValueDataArray::Original);
         d->freeTransform = FreeValueDataArrayPrivate::create(this, FreeValueDataArray::Transform);
@@ -424,6 +424,9 @@ namespace dspx {
     }
 
     void Parameter::fromOpenDSPX(const opendspx::Param &parameter) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Parameter::fromOpenDSPX, parameter)) {
+            return;
+        }
         clearFreeValues(original());
         clearFreeValues(freeTransform());
         clearFreeValues(freeEdited());

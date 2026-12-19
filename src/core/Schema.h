@@ -6,6 +6,7 @@
 namespace dini {
     class ColumnHandle;
     class ListHandle;
+    class OrderedIndexHandle;
     class RelationHandle;
     class SchemaBuilder;
     class TableHandle;
@@ -125,6 +126,7 @@ namespace dspx {
         static dini::ColumnHandle noteLengthColumn();
         static dini::ColumnHandle noteLyricColumn();
         static dini::ColumnHandle notePositionColumn();
+        static dini::OrderedIndexHandle noteOrderIndex();
         static dini::ColumnHandle noteEndColumn();
         static dini::ColumnHandle noteEditedPronunciationColumn();
         static dini::ColumnHandle noteVibratoAmplitudeColumn();
@@ -185,6 +187,7 @@ namespace dspx {
         static dini::ColumnHandle anchorNodeYColumn();
         static dini::ColumnHandle anchorNodePreviousItemColumn();
         static dini::ColumnHandle anchorNodeNextItemColumn();
+        static dini::OrderedIndexHandle anchorNodeOrderIndex();
     };
 
 }

@@ -102,7 +102,7 @@ namespace dspx {
     }
 
     TimeSignature::TimeSignature(Handle handle, Model *model)
-        : EntityObject(handle, model, model), d_ptr(new TimeSignaturePrivate(this)) {
+        : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new TimeSignaturePrivate(this)) {
     }
 
     TimeSignature::~TimeSignature() = default;
@@ -114,6 +114,9 @@ namespace dspx {
 
     void TimeSignature::setIndex(int index) {
         auto *modelData = ModelPrivate::get(model());
+        if (modelData->deferMutation(this, &TimeSignature::setIndex, index)) {
+            return;
+        }
         const auto itemId = orm::idFromHandle(handle());
         const auto snapshot = modelData->engine->read(itemId);
         const auto currentIndex = static_cast<int>(orm::snapshotValue(snapshot, Schema::timeSignatureIndexColumn()).asInt64());
@@ -171,6 +174,9 @@ namespace dspx {
     }
 
     void TimeSignature::fromOpenDSPX(const opendspx::TimeSignature &timeSignature) {
+        if (ModelPrivate::get(model())->deferMutation(this, &TimeSignature::fromOpenDSPX, timeSignature)) {
+            return;
+        }
         setIndex(timeSignature.index);
         setNumerator(timeSignature.numerator);
         setDenominator(timeSignature.denominator);

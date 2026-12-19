@@ -99,7 +99,7 @@ namespace dspx {
         }
     }
 
-    Label::Label(Handle handle, Model *model) : EntityObject(handle, model, model), d_ptr(new LabelPrivate(this)) {
+    Label::Label(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new LabelPrivate(this)) {
     }
 
     Label::~Label() = default;
@@ -151,6 +151,9 @@ namespace dspx {
     }
 
     void Label::fromOpenDSPX(const opendspx::Label &label) {
+        if (ModelPrivate::get(model())->deferMutation(this, &Label::fromOpenDSPX, label)) {
+            return;
+        }
         setPosition(label.pos);
         setText(QString::fromStdString(label.text));
     }

@@ -73,13 +73,13 @@ namespace dspx {
                 return;
             }
             if (sizeChanged) {
-                emit q->sizeChanged(size);
+                orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
             }
             if (firstChanged) {
-                emit q->firstItemChanged(first);
+                orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
             }
             if (lastChanged) {
-                emit q->lastItemChanged(last);
+                orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
             }
             return;
         }
@@ -108,13 +108,13 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -180,13 +180,13 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -300,6 +300,9 @@ namespace dspx {
     }
 
     bool PhonemeSequence::insertItem(Phoneme *item) {
+        if (ModelPrivate::get(note()->model())->deferMutation(this, &PhonemeSequence::insertItem, item)) {
+            return true;
+        }
         Q_D(PhonemeSequence);
         const auto itemRole = d->role == Original ? Phoneme::Original : Phoneme::Edited;
         if (!item || item->model() != note()->model() || item->phonemeSequence() ||
@@ -328,6 +331,9 @@ namespace dspx {
     }
 
     bool PhonemeSequence::removeItem(Phoneme *item) {
+        if (ModelPrivate::get(note()->model())->deferMutation(this, &PhonemeSequence::removeItem, item)) {
+            return true;
+        }
         if (!contains(item)) {
             return false;
         }
@@ -350,6 +356,9 @@ namespace dspx {
     }
 
     bool PhonemeSequence::moveItem(Phoneme *item, PhonemeSequence *sequence) {
+        if (ModelPrivate::get(note()->model())->deferMutation(this, &PhonemeSequence::moveItem, item, sequence)) {
+            return true;
+        }
         if (!contains(item) || !sequence || sequence->note()->model() != note()->model() || sequence->contains(item) ||
             sequence->role() != role()) {
             return false;
@@ -397,6 +406,9 @@ namespace dspx {
     }
 
     void PhonemeSequence::fromOpenDSPX(const std::vector<opendspx::Phoneme> &phonemes) {
+        if (ModelPrivate::get(note()->model())->deferMutation(this, &PhonemeSequence::fromOpenDSPX, phonemes)) {
+            return;
+        }
         while (size() > 0) {
             removeItem(firstItem());
         }

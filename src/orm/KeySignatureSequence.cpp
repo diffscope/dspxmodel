@@ -71,13 +71,13 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->sizeChanged(sequence->size()); });
         }
         if (firstChanged) {
-            emit q->firstItemChanged(first);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->firstItemChanged(sequence->firstItem()); });
         }
         if (lastChanged) {
-            emit q->lastItemChanged(last);
+            orm::ColumnNotificationScope::notify(q, [](auto *sequence) { emit sequence->lastItemChanged(sequence->lastItem()); });
         }
     }
 
@@ -125,6 +125,9 @@ namespace dspx {
     }
 
     bool KeySignatureSequence::insertItem(KeySignature *item) {
+        if (ModelPrivate::get(model())->deferMutation(this, &KeySignatureSequence::insertItem, item)) {
+            return true;
+        }
         if (!item || item->keySignatureSequence()) {
             return false;
         }
@@ -134,6 +137,9 @@ namespace dspx {
     }
 
     bool KeySignatureSequence::removeItem(KeySignature *item) {
+        if (ModelPrivate::get(model())->deferMutation(this, &KeySignatureSequence::removeItem, item)) {
+            return true;
+        }
         if (!contains(item)) {
             return false;
         }
@@ -154,6 +160,9 @@ namespace dspx {
     }
 
     void KeySignatureSequence::fromOpenDSPX(const stdc::json::Value &keySignatures) {
+        if (ModelPrivate::get(model())->deferMutation(this, &KeySignatureSequence::fromOpenDSPX, keySignatures)) {
+            return;
+        }
         while (size() > 0) {
             removeItem(firstItem());
         }
