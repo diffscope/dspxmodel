@@ -169,12 +169,7 @@ namespace dspx {
                 },
                 .setOwner = [](Singer *item, SingerList *owner, bool notify) { SingerPrivate::get(item)->setSingerList(owner, notify); },
                 .refreshOwner = [](SingerList *owner, bool notify, bool itemsChanged) { SingerListPrivate::get(owner)->refresh(notify, itemsChanged); },
-                .itemAboutToInsert = [](SingerList *owner, int index, Singer *item, SingerList *movedFrom) { emit owner->itemAboutToInsert(index, item, movedFrom); },
-                .itemInserted = [](SingerList *owner, int index, Singer *item, SingerList *movedFrom) { emit owner->itemInserted(index, item, movedFrom); },
-                .itemAboutToRemove = [](SingerList *owner, int index, Singer *item, SingerList *movedTo) { emit owner->itemAboutToRemove(index, item, movedTo); },
-                .itemRemoved = [](SingerList *owner, int index, Singer *item, SingerList *movedTo) { emit owner->itemRemoved(index, item, movedTo); },
-                .aboutToRotate = [](SingerList *owner, int left, int middle, int right) { emit owner->aboutToRotate(left, middle, right); },
-                .rotated = [](SingerList *owner, int left, int middle, int right) { emit owner->rotated(left, middle, right); },
+                .ownerForObject = [](Singer *item) { return item->singerList(); },
             });
             return binding;
         }

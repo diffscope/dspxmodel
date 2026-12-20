@@ -122,18 +122,21 @@ namespace dspx {
     }
 
     bool LabelSequence::insertItem(Label *item) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordAssociation(item, Schema::labelParent().column(), dini::Value::null(), orm::valueFromHandle(modelData->modelHandle))) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &LabelSequence::insertItem, item)) {
             return true;
         }
         if (!item || item->labelSequence()) {
             return false;
         }
-        auto *modelData = ModelPrivate::get(model());
         modelData->update(item->handle(), Schema::labelParent().column(), orm::valueFromHandle(modelData->modelHandle));
         return true;
     }
 
     bool LabelSequence::removeItem(Label *item) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordAssociation(item, Schema::labelParent().column(), orm::valueFromHandle(modelData->modelHandle), dini::Value::null())) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &LabelSequence::removeItem, item)) {
             return true;
         }
@@ -160,14 +163,15 @@ namespace dspx {
         if (ModelPrivate::get(model())->deferMutation(this, &LabelSequence::fromOpenDSPX, labels)) {
             return;
         }
-        while (size() > 0) {
-            removeItem(firstItem());
-        }
+        auto *modelData = ModelPrivate::get(model());
+        modelData->clearAssociatedSequence(this);
+        QList<Label *> items;
         for (const auto &source : labels) {
-            auto label = model()->createLabel();
-            label->fromOpenDSPX(source);
-            insertItem(label);
+            auto *item = model()->createLabel();
+            item->fromOpenDSPX(source);
+            items.append(item);
         }
+        modelData->insertAssociatedItems(this, items);
     }
 
 }

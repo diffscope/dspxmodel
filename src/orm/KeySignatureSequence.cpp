@@ -125,18 +125,21 @@ namespace dspx {
     }
 
     bool KeySignatureSequence::insertItem(KeySignature *item) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordAssociation(item, Schema::keySignatureParent().column(), dini::Value::null(), orm::valueFromHandle(modelData->modelHandle))) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &KeySignatureSequence::insertItem, item)) {
             return true;
         }
         if (!item || item->keySignatureSequence()) {
             return false;
         }
-        auto *modelData = ModelPrivate::get(model());
         modelData->update(item->handle(), Schema::keySignatureParent().column(), orm::valueFromHandle(modelData->modelHandle));
         return true;
     }
 
     bool KeySignatureSequence::removeItem(KeySignature *item) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordAssociation(item, Schema::keySignatureParent().column(), orm::valueFromHandle(modelData->modelHandle), dini::Value::null())) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &KeySignatureSequence::removeItem, item)) {
             return true;
         }
@@ -163,17 +166,18 @@ namespace dspx {
         if (ModelPrivate::get(model())->deferMutation(this, &KeySignatureSequence::fromOpenDSPX, keySignatures)) {
             return;
         }
-        while (size() > 0) {
-            removeItem(firstItem());
-        }
+        auto *modelData = ModelPrivate::get(model());
+        modelData->clearAssociatedSequence(this);
         if (!keySignatures.isArray()) {
             return;
         }
+        QList<KeySignature *> items;
         for (const auto &source : keySignatures.toArray()) {
-            auto keySignature = model()->createKeySignature();
-            keySignature->fromOpenDSPX(source);
-            insertItem(keySignature);
+            auto *item = model()->createKeySignature();
+            item->fromOpenDSPX(source);
+            items.append(item);
         }
+        modelData->insertAssociatedItems(this, items);
     }
 
 }

@@ -17,8 +17,10 @@
 #include <dini/transaction.h>
 
 #include <opendspx/note.h>
+#include <opendspx/dynamicmixinganchor.h>
 #include <opendspx/label.h>
 #include <opendspx/param.h>
+#include <opendspx/phoneme.h>
 #include <opendspx/track.h>
 
 #include <dspxmodelCore/Document.h>
@@ -26,6 +28,8 @@
 #include <dspxmodelORM/AnchorNode.h>
 #include <dspxmodelORM/AnchorNodeSequence.h>
 #include <dspxmodelORM/ClipSequence.h>
+#include <dspxmodelORM/DynamicMixingAnchor.h>
+#include <dspxmodelORM/DynamicMixingAnchorSequence.h>
 #include <dspxmodelORM/FreeValueDataArray.h>
 #include <dspxmodelORM/Label.h>
 #include <dspxmodelORM/LabelSequence.h>
@@ -34,7 +38,9 @@
 #include <dspxmodelORM/NoteSequence.h>
 #include <dspxmodelORM/Parameter.h>
 #include <dspxmodelORM/ParameterMap.h>
+#include <dspxmodelORM/PhonemeSequence.h>
 #include <dspxmodelORM/SingingClip.h>
+#include <dspxmodelORM/Sources.h>
 #include <dspxmodelORM/Track.h>
 #include <dspxmodelORM/TrackList.h>
 #include <dspxmodelORM/VibratoPointDataArray.h>
@@ -857,12 +863,13 @@ void BM_EditNoteWithDenseVibrato(benchmark::State &state) {
 BENCHMARK(BM_EditNoteWithDenseVibrato)->Arg(0)->Arg(1000)->Arg(50000);
 
 template <typename Edit>
-void measureModelBatch(benchmark::State &state, Document &document, bool batched, std::int64_t operations, Edit edit) {
+void measureModelBatch(benchmark::State &state, Document &document, bool batched, std::int64_t operations, Edit edit,
+                       dini::Transaction::BatchMode mode = dini::Transaction::BatchMode::Coalesced) {
     for (auto _ : state) {
         auto transaction = document.engine()->beginTransaction(dini::TransactionOptions {.undoable = false});
         document.setTransaction(&transaction);
         if (batched) {
-            transaction.beginBatch();
+            transaction.beginBatch(mode);
         }
         edit();
         if (batched) {
@@ -926,6 +933,38 @@ void BM_DenseArrayEditsBatch(benchmark::State &state, bool batched) {
         }
     });
 }
+
+void BM_AdjacentDenseSplices(benchmark::State &state, bool vibrato, bool batched, dini::Transaction::BatchMode mode) {
+    const auto count = static_cast<int>(state.range(0));
+    Document document;
+    Model model(&document);
+    bool shifted = false;
+    if (vibrato) {
+        auto *clip = createSingingClipWithNotes(document, model, {{60, 0, 480}});
+        auto *array = clip->notes()->firstItem()->vibratoAmplitudeControlPoints();
+        withTransaction(document, [&] { array->splice(0, 0, QList<QPointF>(count * 4, QPointF(0.5, 1.0))); });
+        measureModelBatch(state, document, batched, count, [&] {
+            shifted = !shifted;
+            const QList<QPointF> replacement(4, QPointF(0.5, shifted ? 0.75 : 1.0));
+            for (int i = 0; i < count; ++i) array->splice(i * 4, 4, replacement);
+        }, mode);
+    } else {
+        auto *array = createFreeValueDataArray(document, model, QList<QVariant>(count * 4, QVariant(1)));
+        measureModelBatch(state, document, batched, count, [&] {
+            shifted = !shifted;
+            const QList<QVariant> replacement(4, QVariant(shifted ? 2 : 1));
+            for (int i = 0; i < count; ++i) array->splice(i * 4, 4, replacement);
+        }, mode);
+    }
+}
+
+using BatchMode = dini::Transaction::BatchMode;
+BENCHMARK_CAPTURE(BM_AdjacentDenseSplices, FreeImmediate, false, false, BatchMode::Sequential)->Arg(64)->Arg(1024);
+BENCHMARK_CAPTURE(BM_AdjacentDenseSplices, FreeSequential, false, true, BatchMode::Sequential)->Arg(64)->Arg(1024);
+BENCHMARK_CAPTURE(BM_AdjacentDenseSplices, FreeCoalesced, false, true, BatchMode::Coalesced)->Arg(64)->Arg(1024);
+BENCHMARK_CAPTURE(BM_AdjacentDenseSplices, VibratoImmediate, true, false, BatchMode::Sequential)->Arg(64)->Arg(1024);
+BENCHMARK_CAPTURE(BM_AdjacentDenseSplices, VibratoSequential, true, true, BatchMode::Sequential)->Arg(64)->Arg(1024);
+BENCHMARK_CAPTURE(BM_AdjacentDenseSplices, VibratoCoalesced, true, true, BatchMode::Coalesced)->Arg(64)->Arg(1024);
 
 BENCHMARK_CAPTURE(BM_NoteSettersBatch, Immediate, false)->Arg(64)->Arg(1024);
 BENCHMARK_CAPTURE(BM_NoteSettersBatch, Batched, true)->Arg(64)->Arg(1024);
@@ -1071,13 +1110,6 @@ void BM_DiffScopeDeleteSelectedNotes(benchmark::State &state, bool batched) {
             bool succeeded = false;
             withTransaction(document, [&] {
                 succeeded = submitDiffScopeBatch(document, batched, [&] {
-                    if (batched) {
-                        QList<EntityObject *> selected;
-                        for (auto *note : selection.noteSelectionModel()->selectedItems()) {
-                            if (note->noteSequence()) selected.append(note);
-                        }
-                        return model.destroyItems(selected);
-                    }
                     for (auto *note : selection.noteSelectionModel()->selectedItems()) {
                         if (note->noteSequence() && !model.destroyItem(note))
                             return false;
@@ -1123,13 +1155,6 @@ void BM_DiffScopeDeleteSelectedClips(benchmark::State &state, bool batched) {
             bool succeeded = false;
             withTransaction(document, [&] {
                 succeeded = submitDiffScopeBatch(document, batched, [&] {
-                    if (batched) {
-                        QList<EntityObject *> selected;
-                        for (auto *clip : selection.clipSelectionModel()->selectedItems()) {
-                            if (clip->clipSequence()) selected.append(clip);
-                        }
-                        return model.destroyItems(selected);
-                    }
                     for (auto *clip : selection.clipSelectionModel()->selectedItems()) {
                         if (clip->clipSequence() && !model.destroyItem(clip))
                             return false;
@@ -1146,6 +1171,84 @@ void BM_DiffScopeDeleteSelectedClips(benchmark::State &state, bool batched) {
         state.ResumeTiming();
     }
     state.SetItemsProcessed(state.iterations() * clipCount);
+}
+
+void BM_DiffScopeDeleteSelectedAnchors(benchmark::State &state, bool grouped) {
+    const auto count = static_cast<int>(state.range(0));
+    const auto anchors = generateAnchorGroup(count);
+    for (auto _ : state) {
+        state.PauseTiming();
+        {
+            Document document;
+            Model model(&document);
+            auto *clip = createSingingClipWithNotes(document, model, {});
+            Parameter *parameter = nullptr;
+            withTransaction(document, [&] {
+                parameter = model.createParameter();
+                clip->parameters()->insertItem(QStringLiteral("pitch"), parameter);
+                parameter->fromOpenDSPX(anchors);
+            });
+            QList<EntityObject *> selected;
+            for (auto *node : parameter->anchorEdited()->asRange()) selected.append(node);
+            state.ResumeTiming();
+            bool succeeded = true;
+            withTransaction(document, [&] {
+                succeeded = submitDiffScopeBatch(document, grouped, [&] {
+                    for (auto *node : selected) {
+                        if (!model.destroyItem(node)) return false;
+                    }
+                    return true;
+                });
+            });
+            state.PauseTiming();
+            if (!succeeded || parameter->anchorEdited()->size()) {
+                state.SkipWithError("Selected anchors were not deleted");
+                return;
+            }
+        }
+        state.ResumeTiming();
+    }
+    state.SetItemsProcessed(state.iterations() * count);
+}
+
+void BM_DiffScopeDeleteSelectedTracks(benchmark::State &state, bool grouped) {
+    const auto count = static_cast<int>(state.range(0));
+    const auto notes = generateNotes(static_cast<int>(state.range(1)));
+    const auto anchors = generateAnchorGroup(static_cast<int>(state.range(2)));
+    for (auto _ : state) {
+        state.PauseTiming();
+        {
+            Document document;
+            Model model(&document);
+            QList<EntityObject *> selected;
+            for (int i = 0; i < count; ++i) {
+                auto *clip = createSingingClipWithNotes(document, model, notes);
+                selected.prepend(clip->clipSequence()->track());
+                withTransaction(document, [&] {
+                    auto *parameter = model.createParameter();
+                    clip->parameters()->insertItem(QStringLiteral("pitch"), parameter);
+                    parameter->fromOpenDSPX(anchors);
+                });
+            }
+            state.ResumeTiming();
+            bool succeeded = true;
+            withTransaction(document, [&] {
+                succeeded = submitDiffScopeBatch(document, grouped, [&] {
+                    for (auto *track : selected) {
+                        if (!model.destroyItem(track)) return false;
+                    }
+                    return true;
+                });
+            });
+            state.PauseTiming();
+            if (!succeeded || model.tracks()->size()) {
+                state.SkipWithError("Selected tracks were not deleted");
+                return;
+            }
+        }
+        state.ResumeTiming();
+    }
+    state.SetItemsProcessed(state.iterations() * count);
 }
 
 void BM_DiffScopeMoveSelectedNotes(benchmark::State &state, bool batched) {
@@ -1222,6 +1325,83 @@ void BM_DiffScopeFillSelectedLyrics(benchmark::State &state, bool batched) {
     });
     if (std::ranges::any_of(notes, [&](auto *note) { return note->lyric() != lyrics[replacement]; }))
         state.SkipWithError("Selected lyrics were not filled");
+}
+
+void observeNoteMembership(NoteSequence *sequence, QObject &listener, QList<Note *> &entries) {
+    const auto range = sequence->asRange();
+    entries = QList<Note *>(range.begin(), range.end());
+    // The item selector derives its rows from the sequence and reconciles
+    // existing entries on membership changes.
+    const auto synchronize = [sequence, &entries] {
+        const auto range = sequence->asRange();
+        const QList<Note *> desired(range.begin(), range.end());
+        for (qsizetype i = entries.size(); i > 0; --i) {
+            if (!desired.contains(entries.at(i - 1))) entries.removeAt(i - 1);
+        }
+        for (qsizetype i = 0; i < desired.size(); ++i) {
+            if (i < entries.size() && entries.at(i) == desired.at(i)) continue;
+            const auto source = entries.indexOf(desired.at(i), i + 1);
+            if (source >= 0) entries.move(source, i);
+            else entries.insert(i, desired.at(i));
+        }
+        benchmark::DoNotOptimize(entries.size());
+    };
+    QObject::connect(sequence, &NoteSequence::itemsInserted, &listener, synchronize);
+    QObject::connect(sequence, &NoteSequence::itemsRemoved, &listener, synchronize);
+}
+
+void BM_DiffScopeCopyAndMoveSelectedNotes(benchmark::State &state, bool batched, bool observe) {
+    const int count = static_cast<int>(state.range(0));
+    const auto generated = generateNotes(count);
+    for (auto _ : state) {
+        state.PauseTiming();
+        {
+            Document document;
+            Model model(&document);
+            auto *clip = createSingingClipWithNotes(document, model, generated);
+            auto *sequence = clip->notes();
+            const auto range = sequence->asRange();
+            const QList<Note *> originals(range.begin(), range.end());
+            QList<Note *> entries;
+            QObject listener;
+            if (observe) observeNoteMembership(sequence, listener, entries);
+            state.ResumeTiming();
+            bool succeeded = true;
+            withTransaction(document, [&] {
+                const auto copyNote = [&](Note *note) {
+                    auto *copy = model.createNote();
+                    copy->fromOpenDSPX(note->toOpenDSPX());
+                    return copy;
+                };
+                const auto moveNote = [](Note *note) {
+                    note->setLength(note->length() + 120);
+                    note->setPosition(note->position() + 120);
+                    note->setKeyNumber(note->keyNumber() + 1);
+                };
+                if (batched) {
+                    QList<Note *> copies;
+                    for (auto *note : originals) copies.append(copyNote(note));
+                    succeeded = submitDiffScopeBatch(document, true, [&] {
+                        for (auto *copy : copies) if (!sequence->insertItem(copy)) return false;
+                        for (auto *note : originals) moveNote(note);
+                        return true;
+                    });
+                } else {
+                    for (auto *note : originals) {
+                        if (!sequence->insertItem(copyNote(note))) { succeeded = false; return; }
+                        moveNote(note);
+                    }
+                }
+            });
+            state.PauseTiming();
+            if (!succeeded || sequence->size() != count * 2) {
+                state.SkipWithError("Notes were not copied and moved");
+                return;
+            }
+        }
+        state.ResumeTiming();
+    }
+    state.SetItemsProcessed(state.iterations() * count);
 }
 
 void BM_DiffScopePasteNotes(benchmark::State &state, bool batched) {
@@ -1407,7 +1587,7 @@ void BM_DiffScopeAdjustClipLengths(benchmark::State &state, bool batched, bool s
     }
 }
 
-void BM_DiffScopeMoveAnchors(benchmark::State &state, bool batched, bool skipUnchanged) {
+void BM_DiffScopeMoveAnchors(benchmark::State &state, bool batched, bool skipUnchanged, bool direct) {
     const int count = static_cast<int>(state.range(0));
     Document document;
     Model model(&document);
@@ -1445,6 +1625,13 @@ void BM_DiffScopeMoveAnchors(benchmark::State &state, bool batched, bool skipUnc
                 node->setInterpolationMode(node->interpolationMode());
             }
         };
+        if (direct) {
+            succeeded = submitDiffScopeBatch(document, true, [&] {
+                for (qsizetype i = 0; i < nodes.size(); ++i) setProperties(i);
+                return true;
+            });
+            return;
+        }
         succeeded = submitDiffScopeBatch(document, batched, detach);
         if (batched) {
             succeeded = succeeded && submitDiffScopeBatch(document, true, [&] {
@@ -1453,14 +1640,100 @@ void BM_DiffScopeMoveAnchors(benchmark::State &state, bool batched, bool skipUnc
                 return true;
             });
         }
-        for (qsizetype i = 0; i < nodes.size() && succeeded; ++i) {
-            if (!batched)
-                setProperties(i);
-            succeeded = sequence->insertItem(nodes.at(i));
-        }
+        succeeded = succeeded && submitDiffScopeBatch(document, batched, [&] {
+            for (qsizetype i = 0; i < nodes.size(); ++i) {
+                if (!batched) setProperties(i);
+                if (!sequence->insertItem(nodes.at(i))) return false;
+            }
+            return true;
+        });
     });
     if (!succeeded || sequence->size() != count || sequence->firstItem()->x() != positions.first() + (shifted ? 1 : 0))
         state.SkipWithError("Anchor positions or membership differ from the requested values");
+}
+
+// An audio parameter snapshot is rebuilt from the whole sequence when its
+// contents change. Measure the cost of this real consumer along with the edit.
+void BM_AnchorContentObserver(benchmark::State &state, bool batched) {
+    const auto count = static_cast<int>(state.range(0));
+    Document document;
+    Model model(&document);
+    auto *clip = createSingingClipWithNotes(document, model, {});
+    Parameter *parameter = nullptr;
+    withTransaction(document, [&] {
+        parameter = model.createParameter();
+        clip->parameters()->insertItem(QStringLiteral("pitch"), parameter);
+        parameter->fromOpenDSPX(generateAnchorGroup(count));
+    });
+    auto *sequence = parameter->anchorEdited();
+    const auto range = sequence->asRange();
+    const QList<AnchorNode *> nodes(range.begin(), range.end());
+    QObject listener;
+    int notifications = 0;
+    QObject::connect(sequence, &AnchorNodeSequence::itemsUpdated, &listener, [&] {
+        std::vector<opendspx::AnchorNode> snapshot;
+        snapshot.reserve(sequence->size());
+        for (auto *node : sequence->asRange()) snapshot.push_back(node->toOpenDSPX());
+        benchmark::DoNotOptimize(snapshot.data());
+        benchmark::ClobberMemory();
+        ++notifications;
+    });
+    bool shifted = false;
+    measureDiffScopeRepeatedEdit(state, document, count, [&] {
+        shifted = !shifted;
+        submitDiffScopeBatch(document, batched, [&] {
+            for (int i = 0; i < count; ++i) nodes[i]->setX(5 * i + (shifted ? 1 : 0));
+            return true;
+        });
+    });
+    if (notifications != state.iterations() * (batched ? 1 : count)) state.SkipWithError("Incorrect content notification count");
+}
+
+void BM_DiffScopeMoveDynamicMixingAnchors(benchmark::State &state, bool batched) {
+    const int count = static_cast<int>(state.range(0));
+    Document document;
+    Model model(&document);
+    auto *clip = createSingingClipWithNotes(document, model, {});
+    DynamicMixingAnchorSequence *sequence = nullptr;
+    QList<DynamicMixingAnchor *> anchors;
+    withTransaction(document, [&] {
+        auto *sources = model.createSources();
+        clip->setSources(sources);
+        sequence = sources->dynamicMixingAnchors();
+        for (int i = 0; i < count; ++i) {
+            auto *anchor = model.createDynamicMixingAnchor();
+            anchor->setPosition(i * 5);
+            anchor->setRatio({0.25});
+            sequence->insertItem(anchor);
+            anchors.append(anchor);
+        }
+    });
+    QObject listener;
+    const auto rebuild = [&] {
+        const auto mix = sequence->toOpenDSPX();
+        benchmark::DoNotOptimize(mix.data());
+        benchmark::ClobberMemory();
+    };
+    QObject::connect(sequence, &DynamicMixingAnchorSequence::itemsInserted, &listener, rebuild);
+    QObject::connect(sequence, &DynamicMixingAnchorSequence::itemsRemoved, &listener, rebuild);
+    QObject::connect(sequence, &DynamicMixingAnchorSequence::itemsUpdated, &listener, rebuild);
+    bool shifted = false;
+    bool succeeded = true;
+    measureDiffScopeRepeatedEdit(state, document, count, [&] {
+        shifted = !shifted;
+        if (!batched) for (auto *anchor : anchors) sequence->removeItem(anchor);
+        succeeded = submitDiffScopeBatch(document, batched, [&] {
+            for (int i = 0; i < count; ++i) {
+                auto *anchor = anchors.at(i);
+                anchor->setPosition(i * 5 + (shifted ? 1 : 0));
+                anchor->setRatio({shifted ? 0.75 : 0.25});
+                if (!batched && !sequence->insertItem(anchor)) return false;
+            }
+            return true;
+        });
+    });
+    if (!succeeded || sequence->size() != count || sequence->firstItem()->position() != (shifted ? 1 : 0))
+        state.SkipWithError("Dynamic mixing anchors were not moved");
 }
 
 void BM_DiffScopeEditSelectedProperty(benchmark::State &state, bool batched) {
@@ -1529,14 +1802,131 @@ void BM_DiffScopeInsertTracks(benchmark::State &state, bool batched) {
     state.SetItemsProcessed(state.iterations() * count);
 }
 
+// Paste and import create detached objects before attaching them. Isolate the
+// actual membership writes so parent-validation and count hooks are measurable.
+void BM_DiffScopeAttachNotes(benchmark::State &state, bool batched, bool observe) {
+    const int count = static_cast<int>(state.range(0));
+    Document document;
+    Model model(&document);
+    auto *sequence = createSingingClipWithNotes(document, model, {})->notes();
+    QList<Note *> notes;
+    withTransaction(document, [&] {
+        for (int i = 0; i < count; ++i) {
+            auto *note = model.createNote();
+            note->setPosition(i * 480);
+            note->setLength(240);
+            notes.append(note);
+        }
+    });
+    document.engine()->clearUndoHistory();
+    QList<Note *> entries;
+    QObject listener;
+    if (observe) observeNoteMembership(sequence, listener, entries);
+    for (auto _ : state) {
+        bool succeeded = false;
+        withTransaction(document, [&] {
+            succeeded = submitDiffScopeBatch(document, batched, [&] {
+                for (auto *note : notes) if (!sequence->insertItem(note)) return false;
+                return true;
+            });
+        });
+        state.PauseTiming();
+        if (!succeeded || sequence->size() != count) {
+            state.SkipWithError("Notes were not attached");
+            return;
+        }
+        document.engine()->undo();
+        document.engine()->clearUndoHistory();
+        state.ResumeTiming();
+    }
+    state.SetItemsProcessed(state.iterations() * count);
+}
+
+void BM_ImportEditedPhonemes(benchmark::State &state) {
+    const auto count = static_cast<int>(state.range(0));
+    const auto perNote = static_cast<int>(state.range(1));
+    std::vector<opendspx::Phoneme> phonemes;
+    for (int i = 0; i < perNote; ++i) {
+        phonemes.push_back({.language = "cmn", .token = "a", .start = i * 20, .onset = i == 0});
+    }
+    const auto input = generateNotes(count);
+    for (auto _ : state) {
+        state.PauseTiming();
+        {
+            Document document;
+            Model model(&document);
+            auto *clip = createSingingClipWithNotes(document, model, input);
+            const auto range = clip->notes()->asRange();
+            const QList<Note *> notes(range.begin(), range.end());
+            state.ResumeTiming();
+            withTransaction(document, [&] {
+                for (auto *note : notes) note->editedPhonemes()->fromOpenDSPX(phonemes);
+            });
+            state.PauseTiming();
+            if (std::ranges::any_of(notes, [&](auto *note) { return note->editedPhonemes()->size() != perNote; })) {
+                state.SkipWithError("Edited phonemes were not imported");
+                return;
+            }
+        }
+        state.ResumeTiming();
+    }
+    state.SetItemsProcessed(state.iterations() * count * perNote);
+}
+
+void BM_DiffScopeAttachClips(benchmark::State &state, bool batched) {
+    const int count = static_cast<int>(state.range(0));
+    Document document;
+    Model model(&document);
+    ClipSequence *sequence = nullptr;
+    QList<Clip *> clips;
+    withTransaction(document, [&] {
+        auto *track = model.createTrack();
+        model.tracks()->insertItem(0, track);
+        sequence = track->clips();
+        for (int i = 0; i < count; ++i) {
+            auto *clip = model.createSingingClip();
+            clip->setPosition(i * 480);
+            clip->setClipLength(240);
+            clips.append(clip);
+        }
+    });
+    document.engine()->clearUndoHistory();
+    for (auto _ : state) {
+        bool succeeded = false;
+        withTransaction(document, [&] {
+            succeeded = submitDiffScopeBatch(document, batched, [&] {
+                for (auto *clip : clips) if (!sequence->insertItem(clip)) return false;
+                return true;
+            });
+        });
+        state.PauseTiming();
+        if (!succeeded || sequence->size() != count || sequence->singingClipCount() != count) {
+            state.SkipWithError("Clips were not attached");
+            return;
+        }
+        document.engine()->undo();
+        document.engine()->clearUndoHistory();
+        state.ResumeTiming();
+    }
+    state.SetItemsProcessed(state.iterations() * count);
+}
+
 BENCHMARK_CAPTURE(BM_DiffScopeDeleteSelectedNotes, Immediate, false)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeDeleteSelectedNotes, Batched, true)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeDeleteSelectedClips, Immediate, false)->Args({4, 256, 512})->Args({16, 1024, 2432})->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeDeleteSelectedClips, Batched, true)->Args({4, 256, 512})->Args({16, 1024, 2432})->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeDeleteSelectedAnchors, Immediate, false)->Arg(64)->Arg(2432)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeDeleteSelectedAnchors, Grouped, true)->Arg(64)->Arg(2432)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeDeleteSelectedTracks, Immediate, false)->Args({4, 256, 512})->Args({16, 1024, 2432})->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeDeleteSelectedTracks, Grouped, true)->Args({4, 256, 512})->Args({16, 1024, 2432})->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeMoveSelectedNotes, Immediate, false)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeMoveSelectedNotes, Batched, true)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeFillSelectedLyrics, Immediate, false)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeFillSelectedLyrics, Batched, true)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeCopyAndMoveSelectedNotes, Immediate, false, false)->Arg(1)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeCopyAndMoveSelectedNotes, Coalesced, true, false)->Arg(1)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeCopyAndMoveSelectedNotes, ImmediateWithObserver, false, true)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeCopyAndMoveSelectedNotes, CoalescedWithObserver, true, true)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopePasteNotes, Immediate, false)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopePasteNotes, Batched, true)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopePasteLabels, Immediate, false)->Arg(64)->Arg(1024)->UseRealTime();
@@ -1547,12 +1937,24 @@ BENCHMARK_CAPTURE(BM_DiffScopeAdjustNoteLengths, BatchedChangedOnly, true, true)
 BENCHMARK_CAPTURE(BM_DiffScopeAdjustClipLengths, Immediate, false, false)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeAdjustClipLengths, ImmediateChangedOnly, false, true)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeAdjustClipLengths, BatchedChangedOnly, true, true)->Arg(64)->Arg(1024)->UseRealTime();
-BENCHMARK_CAPTURE(BM_DiffScopeMoveAnchors, Immediate, false, false)->Arg(64)->Arg(2432)->UseRealTime();
-BENCHMARK_CAPTURE(BM_DiffScopeMoveAnchors, ImmediateChangedOnly, false, true)->Arg(64)->Arg(2432)->UseRealTime();
-BENCHMARK_CAPTURE(BM_DiffScopeMoveAnchors, BatchedChangedOnly, true, true)->Arg(64)->Arg(2432)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeMoveAnchors, Immediate, false, false, false)->Arg(64)->Arg(2432)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeMoveAnchors, ImmediateChangedOnly, false, true, false)->Arg(64)->Arg(2432)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeMoveAnchors, BatchedChangedOnly, true, true, false)->Arg(64)->Arg(2432)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeMoveAnchors, DirectCoalesced, true, true, true)->Arg(64)->Arg(2432)->UseRealTime();
+BENCHMARK_CAPTURE(BM_AnchorContentObserver, Immediate, false)->Arg(64)->Arg(2432)->UseRealTime();
+BENCHMARK_CAPTURE(BM_AnchorContentObserver, Coalesced, true)->Arg(64)->Arg(2432)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeMoveDynamicMixingAnchors, Immediate, false)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeMoveDynamicMixingAnchors, Coalesced, true)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeEditSelectedProperty, Immediate, false)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeEditSelectedProperty, Batched, true)->Arg(64)->Arg(1024)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeInsertTracks, Immediate, false)->Arg(8)->Arg(64)->UseRealTime();
 BENCHMARK_CAPTURE(BM_DiffScopeInsertTracks, Batched, true)->Arg(8)->Arg(64)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeAttachNotes, Immediate, false, false)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeAttachNotes, Coalesced, true, false)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeAttachNotes, ImmediateWithObserver, false, true)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeAttachNotes, CoalescedWithObserver, true, true)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK(BM_ImportEditedPhonemes)->Args({1024, 1})->Args({1024, 3})->Args({1024, 8})->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeAttachClips, Immediate, false)->Arg(64)->Arg(1024)->UseRealTime();
+BENCHMARK_CAPTURE(BM_DiffScopeAttachClips, Coalesced, true)->Arg(64)->Arg(1024)->UseRealTime();
 
 } // namespace

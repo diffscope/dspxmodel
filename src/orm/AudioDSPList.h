@@ -101,6 +101,11 @@ namespace dspx {
         void itemInserted(int index, AudioDSP *item);
         void itemAboutToRemove(int index, AudioDSP *item);
         void itemRemoved(int index, AudioDSP *item);
+        void itemsAboutToInsert(int index, const QList<AudioDSP *> &items);
+        void itemsInserted(int index, const QList<AudioDSP *> &items);
+        void itemsAboutToRemove(int index, const QList<AudioDSP *> &items);
+        void itemsRemoved(int index, const QList<AudioDSP *> &items);
+        void itemsUpdated(const QList<AudioDSP *> &items);
         void aboutToRotate(int leftIndex, int middleIndex, int rightIndex);
         void rotated(int leftIndex, int middleIndex, int rightIndex);
 

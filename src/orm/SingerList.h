@@ -120,6 +120,11 @@ namespace dspx {
         void itemInserted(int index, Singer *item, SingerList *listFromWhichMoved = nullptr);
         void itemAboutToRemove(int index, Singer *item, SingerList *listToWhichMoved = nullptr);
         void itemRemoved(int index, Singer *item, SingerList *listToWhichMoved = nullptr);
+        void itemsAboutToInsert(int index, const QList<Singer *> &items, const QList<SingerList *> &listsFromWhichMoved);
+        void itemsInserted(int index, const QList<Singer *> &items, const QList<SingerList *> &listsFromWhichMoved);
+        void itemsAboutToRemove(int index, const QList<Singer *> &items, const QList<SingerList *> &listsToWhichMoved);
+        void itemsRemoved(int index, const QList<Singer *> &items, const QList<SingerList *> &listsToWhichMoved);
+        void itemsUpdated(const QList<Singer *> &items);
         void aboutToRotate(int leftIndex, int middleIndex, int rightIndex);
         void rotated(int leftIndex, int middleIndex, int rightIndex);
 

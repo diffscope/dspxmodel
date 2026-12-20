@@ -42,7 +42,7 @@ namespace dspx {
          * @brief Sets position.
          * @pre model()->document()->transaction() != nullptr && model()->document()->transaction()->state() == dini::TransactionState::Active.
          * @pre position >= 0.
-         * @pre If dynamicMixingAnchorSequence() != nullptr, no other item in dynamicMixingAnchorSequence() has position.
+         * @pre If dynamicMixingAnchorSequence() != nullptr, no other item in dynamicMixingAnchorSequence() has position after the applied group.
          * @post position() == position.
          */
         void setPosition(int position);

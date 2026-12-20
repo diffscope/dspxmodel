@@ -51,7 +51,7 @@ namespace dspx {
                 .table = Schema::tempoTable(),
                 .membershipColumns = {Schema::tempoParent().column()},
                 .orderColumns = {Schema::tempoPositionColumn()},
-                .moveSemantics = MoveSemantics::None,
+                .linkColumns = {Schema::tempoPreviousItemColumn(), Schema::tempoNextItemColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) { return model.ensure<Tempo>(snapshot); },
                 .find = [](ModelPrivate &model, Handle handle) { return model.find<Tempo>(handle); },
                 .removeObject = [](ModelPrivate &model, Handle handle) { model.tempoObjects.remove(handle); },
@@ -60,18 +60,9 @@ namespace dspx {
                 .ownerForSnapshot = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) {
                     return model.isModelValue(orm::snapshotValue(snapshot, Schema::tempoParent().column())) ? model.tempos : nullptr;
                 },
-                .ownerForChange = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change, bool oldValue) {
-                    if (change.column == Schema::tempoParent().column()) {
-                        return model.isModelValue(oldValue ? change.oldValue : change.newValue) ? model.tempos : nullptr;
-                    }
-                    return model.tempos;
-                },
                 .setOwner = [](Tempo *item, TempoSequence *owner, bool notify) { TempoPrivate::get(item)->setSequence(owner, notify); },
                 .refreshOwner = [](TempoSequence *owner, bool notify) { TempoSequencePrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](TempoSequence *owner, Tempo *item, TempoSequence *) { emit owner->itemAboutToInsert(item); },
-                .itemInserted = [](TempoSequence *owner, Tempo *item, TempoSequence *) { emit owner->itemInserted(item); },
-                .itemAboutToRemove = [](TempoSequence *owner, Tempo *item, TempoSequence *) { emit owner->itemAboutToRemove(item); },
-                .itemRemoved = [](TempoSequence *owner, Tempo *item, TempoSequence *) { emit owner->itemRemoved(item); },
+                .ownerForObject = [](Tempo *item) { return item->tempoSequence(); },
             });
             return binding;
         }
@@ -111,17 +102,7 @@ namespace dspx {
     }
 
     void Tempo::setPosition(int position) {
-        auto *modelData = ModelPrivate::get(model());
-        if (modelData->deferMutation(this, &Tempo::setPosition, position)) {
-            return;
-        }
-        const auto itemId = orm::idFromHandle(handle());
-        const auto snapshot = modelData->engine->read(itemId);
-        const auto currentPosition = static_cast<int>(orm::snapshotValue(snapshot, Schema::tempoPositionColumn()).asInt64());
-        if (currentPosition == position) {
-            return;
-        }
-        modelData->update(handle(), Schema::tempoPositionColumn(), dini::Value(static_cast<std::int64_t>(position)));
+        ModelPrivate::get(model())->updateIfChanged(handle(), Schema::tempoPositionColumn(), dini::Value(static_cast<std::int64_t>(position)));
     }
 
     double Tempo::value() const {

@@ -48,6 +48,15 @@ namespace dspx {
      * signals unchanged until application. Boolean mutation results acknowledge queuing;
      * application rechecks the edit against the state produced by earlier writes.
      * Create detached objects before starting a batch that edits or attaches them.
+     *
+     * Container membership signals describe the applied group. For movable items,
+     * the source and destination lists correspond to the item list, with null
+     * entries for attachment or detachment without a move. Individual completion
+     * signals are also emitted.
+     *
+     * Container itemsUpdated signals follow the affected entity property signals
+     * and contain each affected item once per applied property group. Membership
+     * changes and navigation links are reported by their own signals.
      */
     class DSPXMODEL_ORM_EXPORT Model : public EntityObject {
         Q_OBJECT
@@ -354,9 +363,6 @@ namespace dspx {
          * @post If successful, the item is removed from the model.
          */
         Q_INVOKABLE bool destroyItem(EntityObject *item);
-        /** Destroys a selection of persistent entities and their descendants as
-         * a group. Original (nonpersistent) phonemes use destroyItem. */
-        bool destroyItems(const QList<EntityObject *> &items);
 
         template <class T = EntityObject>
         T *find(Handle handle) {

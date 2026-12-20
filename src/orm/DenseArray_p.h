@@ -1,6 +1,7 @@
 #ifndef DSPXMODEL_DENSEARRAY_P_H
 #define DSPXMODEL_DENSEARRAY_P_H
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -37,6 +38,11 @@ namespace dspx::orm {
             throw dini::ConstraintError("dense array exceeds maximum byte length");
         }
         return static_cast<std::size_t>(index) * width;
+    }
+
+    inline std::size_t maxDenseByteLength(std::size_t width) {
+        return std::min(static_cast<std::size_t>(std::numeric_limits<int>::max()),
+                        std::numeric_limits<std::size_t>::max() / width) * width;
     }
 
     template <typename Private, typename Array, typename Values>

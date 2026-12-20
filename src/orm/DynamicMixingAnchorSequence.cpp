@@ -184,6 +184,9 @@ namespace dspx {
     }
 
     bool DynamicMixingAnchorSequence::insertItem(DynamicMixingAnchor *item) {
+        auto *modelData = ModelPrivate::get(sources()->model());
+        if (modelData->recordAssociation(item, Schema::dynamicMixingAnchorParent().column(),
+                                         dini::Value::null(), orm::valueFromHandle(sources()->handle()))) return true;
         if (ModelPrivate::get(sources()->model())->deferMutation(this, &DynamicMixingAnchorSequence::insertItem, item)) {
             return true;
         }
@@ -195,6 +198,9 @@ namespace dspx {
     }
 
     bool DynamicMixingAnchorSequence::removeItem(DynamicMixingAnchor *item) {
+        auto *modelData = ModelPrivate::get(sources()->model());
+        if (modelData->recordAssociation(item, Schema::dynamicMixingAnchorParent().column(),
+                                         orm::valueFromHandle(sources()->handle()), dini::Value::null())) return true;
         if (ModelPrivate::get(sources()->model())->deferMutation(this, &DynamicMixingAnchorSequence::removeItem, item)) {
             return true;
         }
@@ -206,6 +212,11 @@ namespace dspx {
     }
 
     bool DynamicMixingAnchorSequence::moveItem(DynamicMixingAnchor *item, DynamicMixingAnchorSequence *sequence) {
+        auto *modelData = ModelPrivate::get(sources()->model());
+        if (sequence && sequence != this && sequence->sources()->model() == sources()->model() &&
+            modelData->recordAssociation(item, Schema::dynamicMixingAnchorParent().column(),
+                                         orm::valueFromHandle(sources()->handle()),
+                                         orm::valueFromHandle(sequence->sources()->handle()))) return true;
         if (ModelPrivate::get(sources()->model())->deferMutation(this, &DynamicMixingAnchorSequence::moveItem, item, sequence)) {
             return true;
         }
@@ -233,14 +244,15 @@ namespace dspx {
         if (ModelPrivate::get(sources()->model())->deferMutation(this, &DynamicMixingAnchorSequence::fromOpenDSPX, anchors)) {
             return;
         }
-        while (size() > 0) {
-            removeItem(firstItem());
-        }
+        auto *modelData = ModelPrivate::get(sources()->model());
+        modelData->clearAssociatedSequence(this);
+        QList<DynamicMixingAnchor *> items;
         for (const auto &source : anchors) {
-            auto *anchor = sources()->model()->createDynamicMixingAnchor();
-            anchor->fromOpenDSPX(source);
-            insertItem(anchor);
+            auto *item = sources()->model()->createDynamicMixingAnchor();
+            item->fromOpenDSPX(source);
+            items.append(item);
         }
+        modelData->insertAssociatedItems(this, items);
     }
 
 }

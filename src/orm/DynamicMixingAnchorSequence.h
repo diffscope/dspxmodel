@@ -124,6 +124,11 @@ namespace dspx {
         void itemInserted(DynamicMixingAnchor *item, DynamicMixingAnchorSequence *sequenceFromWhichMoved = nullptr);
         void itemAboutToRemove(DynamicMixingAnchor *item, DynamicMixingAnchorSequence *sequenceToWhichMoved = nullptr);
         void itemRemoved(DynamicMixingAnchor *item, DynamicMixingAnchorSequence *sequenceToWhichMoved = nullptr);
+        void itemsAboutToInsert(const QList<DynamicMixingAnchor *> &items, const QList<DynamicMixingAnchorSequence *> &sequencesFromWhichMoved);
+        void itemsInserted(const QList<DynamicMixingAnchor *> &items, const QList<DynamicMixingAnchorSequence *> &sequencesFromWhichMoved);
+        void itemsAboutToRemove(const QList<DynamicMixingAnchor *> &items, const QList<DynamicMixingAnchorSequence *> &sequencesToWhichMoved);
+        void itemsRemoved(const QList<DynamicMixingAnchor *> &items, const QList<DynamicMixingAnchorSequence *> &sequencesToWhichMoved);
+        void itemsUpdated(const QList<DynamicMixingAnchor *> &items);
 
     private:
         ~DynamicMixingAnchorSequence() override;

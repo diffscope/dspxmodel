@@ -51,7 +51,7 @@ namespace dspx {
          * @brief Sets position.
          * @pre model()->document()->transaction() != nullptr && model()->document()->transaction()->state() == dini::TransactionState::Active.
          * @pre position >= 0.
-         * @pre If keySignatureSequence() != nullptr, no other item in keySignatureSequence() has position.
+         * @pre If keySignatureSequence() != nullptr, no other item in keySignatureSequence() has position after the applied group.
          * @post position() == position.
          */
         void setPosition(int position);

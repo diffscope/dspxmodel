@@ -1,6 +1,4 @@
 #include "Model.h"
-#include "NoteSequence.h"
-#include "ClipSequence.h"
 #include "Model_p.h"
 
 #include <algorithm>
@@ -471,31 +469,77 @@ namespace dspx {
             return;
         }
         const auto &operations = event.changeSet.operations();
+        const auto applyUpdates = [&](const std::vector<dini::ColumnUpdatedChange> &updates) {
+            std::vector<bool> handled(updates.size(), false);
+            const auto collectUpdates = [&](dini::ContainerId container) {
+                std::vector<dini::ColumnUpdatedChange> result;
+                for (std::size_t i = 0; i < updates.size(); ++i) {
+                    if (updates[i].column.containerId() == container) {
+                        result.push_back(updates[i]);
+                        handled[i] = true;
+                    }
+                }
+                return result;
+            };
+            for (const auto *binding : tableBindings) {
+                if (!binding || !binding->columnUpdates) {
+                    continue;
+                }
+                const auto bindingUpdates = collectUpdates(binding->table.containerId());
+                if (!bindingUpdates.empty()) {
+                    binding->columnUpdates(*this, bindingUpdates);
+                }
+            }
+            for (const auto *binding : listBindings) {
+                if (!binding || !binding->columnUpdates) continue;
+                const auto bindingUpdates = collectUpdates(binding->list.containerId());
+                if (!bindingUpdates.empty()) binding->columnUpdates(*this, bindingUpdates);
+            }
+            for (std::size_t i = 0; i < updates.size(); ++i) {
+                if (!handled[i]) {
+                    applyColumnUpdated(updates[i]);
+                }
+            }
+        };
         std::optional<orm::GroupedRemovalScope> removalScope;
-        QHash<NoteSequence *, QList<Note *>> removedNoteGroups;
-        QHash<ClipSequence *, QList<Clip *>> removedClipGroups;
+        std::vector<std::function<void()>> removalCompletion;
         if (event.groupedRemoval) {
             removalScope.emplace();
+            std::unordered_map<dini::ContainerId, std::vector<const dini::ItemSnapshot *>> removedByContainer;
             for (const auto &operation : operations) {
                 const dini::ItemSnapshot *item = nullptr;
                 if (const auto *removed = std::get_if<dini::ItemRemovedChange>(&operation.payload())) item = &removed->item;
                 if (const auto *removed = std::get_if<dini::CascadeRemovedChange>(&operation.payload())) item = &removed->item;
-                if (!item) continue;
-                if (orm::isContainer(*item, Schema::noteTable())) {
-                    if (auto *note = find<Note>(orm::handleFromId(item->id)); note && note->noteSequence()) {
-                        removedNoteGroups[note->noteSequence()].append(note);
-                    }
-                } else if (orm::isContainer(*item, Schema::clipTable())) {
-                    if (auto *clip = find<Clip>(orm::handleFromId(item->id)); clip && clip->clipSequence()) {
-                        removedClipGroups[clip->clipSequence()].append(clip);
-                    }
+                if (item) removedByContainer[item->containerId].push_back(item);
+            }
+            for (const auto &[container, items] : removedByContainer) {
+                if (const auto *binding = tableBinding(container); binding && binding->prepareGroupedRemoval) {
+                    binding->prepareGroupedRemoval(*this, items, removalCompletion);
+                }
+                if (const auto *binding = listBinding(container); binding && binding->prepareGroupedRemoval) {
+                    binding->prepareGroupedRemoval(*this, items, removalCompletion);
                 }
             }
-            for (auto it = removedNoteGroups.cbegin(); it != removedNoteGroups.cend(); ++it) emit it.key()->itemsAboutToRemove(it.value());
-            for (auto it = removedClipGroups.cbegin(); it != removedClipGroups.cend(); ++it) emit it.key()->itemsAboutToRemove(it.value());
         }
-        if (event.coalesced) {
+        const orm::TableBinding *insertionBinding = nullptr;
+        std::vector<const dini::ItemSnapshot *> insertedRows;
+        if (event.groupedInsertion) {
+            for (const auto &operation : operations) {
+                if (const auto *inserted = std::get_if<dini::ItemInsertedChange>(&operation.payload())) {
+                    insertedRows.push_back(&inserted->item);
+                }
+            }
+            if (!insertedRows.empty()) {
+                const auto *binding = tableBinding(insertedRows.front()->containerId);
+                if (binding && binding->groupedInsertions) insertionBinding = binding;
+            }
+        }
+        if (event.coalesced || insertionBinding) {
             orm::ColumnNotificationScope notifications;
+            if (insertionBinding) {
+                invalidateRoleRelationCaches(insertedRows.front()->containerId);
+                insertionBinding->groupedInsertions(*this, insertedRows);
+            }
             std::vector<dini::ColumnUpdatedChange> updates;
             updates.reserve(operations.size());
             for (const auto &operation : operations) {
@@ -506,27 +550,7 @@ namespace dspx {
                                        .oldValue = change->oldValue, .newValue = change->newValue});
                 }
             }
-            std::vector<bool> handled(updates.size(), false);
-            for (const auto *binding : tableBindings) {
-                if (!binding || !binding->columnUpdates) {
-                    continue;
-                }
-                std::vector<dini::ColumnUpdatedChange> bindingUpdates;
-                for (std::size_t i = 0; i < updates.size(); ++i) {
-                    if (updates[i].column.containerId() == binding->table.containerId()) {
-                        bindingUpdates.push_back(updates[i]);
-                        handled[i] = true;
-                    }
-                }
-                if (!bindingUpdates.empty()) {
-                    binding->columnUpdates(*this, bindingUpdates);
-                }
-            }
-            for (std::size_t i = 0; i < updates.size(); ++i) {
-                if (!handled[i]) {
-                    applyColumnUpdated(updates[i]);
-                }
-            }
+            applyUpdates(updates);
             notifications.flush();
             return;
         }
@@ -617,28 +641,7 @@ namespace dspx {
             }
             setEventSnapshotOverrides(std::move(snapshots));
 
-            std::vector<bool> handled(pendingColumnUpdates.size(), false);
-            for (const auto *binding : tableBindings) {
-                if (!binding || !binding->columnUpdates) {
-                    continue;
-                }
-                std::vector<dini::ColumnUpdatedChange> bindingUpdates;
-                for (std::size_t i = 0; i < pendingColumnUpdates.size(); ++i) {
-                    if (pendingColumnUpdates[i].column.containerId() == binding->table.containerId()) {
-                        bindingUpdates.push_back(pendingColumnUpdates[i]);
-                        handled[i] = true;
-                    }
-                }
-                if (!bindingUpdates.empty()) {
-                    binding->columnUpdates(*this, bindingUpdates);
-                }
-            }
-
-            for (std::size_t i = 0; i < pendingColumnUpdates.size(); ++i) {
-                if (!handled[i]) {
-                    applyColumnUpdated(pendingColumnUpdates[i]);
-                }
-            }
+            applyUpdates(pendingColumnUpdates);
             pendingColumnUpdates.clear();
             pendingColumnUpdateIndexes.clear();
             clearEventSnapshotOverrides();
@@ -670,8 +673,7 @@ namespace dspx {
         flushColumnUpdates();
         clearEventSnapshotOverrides();
         removalScope.reset();
-        for (auto it = removedNoteGroups.cbegin(); it != removedNoteGroups.cend(); ++it) emit it.key()->itemsRemoved(it.value());
-        for (auto it = removedClipGroups.cbegin(); it != removedClipGroups.cend(); ++it) emit it.key()->itemsRemoved(it.value());
+        for (const auto &notify : removalCompletion) notify();
     }
 
     const orm::TableBinding *ModelPrivate::tableBinding(dini::ContainerId containerId) const {
@@ -1243,6 +1245,15 @@ namespace dspx {
 
     bool Model::destroyItem(EntityObject *item) {
         Q_D(Model);
+        if (auto *transaction = d->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced &&
+            item && item->model() == this && item->handle()) {
+            const auto *phoneme = qobject_cast<Phoneme *>(item);
+            if (!phoneme || phoneme->role() != Phoneme::Original) {
+                transaction->remove(orm::idFromHandle(item->handle()));
+                return true;
+            }
+        }
         if (d->deferMutation(this, &Model::destroyItem, item)) {
             return true;
         }
@@ -1261,19 +1272,6 @@ namespace dspx {
             return true;
         }
         d->requireTransaction()->remove(orm::idFromHandle(item->handle()));
-        return true;
-    }
-
-    bool Model::destroyItems(const QList<EntityObject *> &items) {
-        Q_D(Model);
-        std::vector<dini::ItemId> ids;
-        ids.reserve(items.size());
-        for (auto *item : items) {
-            if (!item || item->model() != this || !item->handle()) return false;
-            if (auto *phoneme = qobject_cast<Phoneme *>(item); phoneme && phoneme->role() == Phoneme::Original) return false;
-            ids.push_back(orm::idFromHandle(item->handle()));
-        }
-        d->requireTransaction()->removeMany(std::move(ids));
         return true;
     }
 

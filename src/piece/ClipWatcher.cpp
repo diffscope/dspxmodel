@@ -697,7 +697,7 @@ namespace dspx {
         for (Phoneme *phoneme : sequence->asRange()) {
             installPhonemeWatcher(phoneme, noteId);
         }
-        QObject::connect(sequence, &PhonemeSequence::itemAboutToRemove, watchContext, [this, noteId](Phoneme *, PhonemeSequence *) { markNote(noteId); });
+        QObject::connect(sequence, &PhonemeSequence::itemsAboutToRemove, watchContext, [this, noteId] { markNote(noteId); });
         QObject::connect(sequence, &PhonemeSequence::itemInserted, watchContext, [this, noteId](Phoneme *phoneme, PhonemeSequence *) {
             installPhonemeWatcher(phoneme, noteId);
             markNote(noteId);
@@ -792,8 +792,8 @@ namespace dspx {
         for (AnchorNode *node : sequence->asRange()) {
             installAnchorWatcher(node, parameterId, edited);
         }
-        QObject::connect(sequence, &AnchorNodeSequence::itemAboutToRemove, watchContext, [this, parameterId, edited](AnchorNode *node, AnchorNodeSequence *) {
-            markAnchor(parameterId, edited, node->handle().d);
+        QObject::connect(sequence, &AnchorNodeSequence::itemsAboutToRemove, watchContext, [this, parameterId, edited](const QList<AnchorNode *> &nodes) {
+            for (auto *node : nodes) markAnchor(parameterId, edited, node->handle().d);
         });
         QObject::connect(sequence, &AnchorNodeSequence::itemInserted, watchContext, [this, parameterId, edited](AnchorNode *node, AnchorNodeSequence *) {
             installAnchorWatcher(node, parameterId, edited);
@@ -839,7 +839,7 @@ namespace dspx {
         for (Singer *singer : list->items()) {
             installSingerWatcher(singer);
         }
-        QObject::connect(list, &SingerList::itemAboutToRemove, watchContext, [this](int, Singer *, SingerList *) { sourcesDirty = true; });
+        QObject::connect(list, &SingerList::itemsAboutToRemove, watchContext, [this] { sourcesDirty = true; });
         QObject::connect(list, &SingerList::itemInserted, watchContext, [this](int, Singer *singer, SingerList *) {
             installSingerWatcher(singer);
             sourcesDirty = true;
@@ -865,7 +865,7 @@ namespace dspx {
             for (DynamicMixingAnchor *anchor : anchors->asRange()) {
                 watchAnchor(anchor);
             }
-            QObject::connect(anchors, &DynamicMixingAnchorSequence::itemAboutToRemove, watchContext, [this](DynamicMixingAnchor *, DynamicMixingAnchorSequence *) {
+            QObject::connect(anchors, &DynamicMixingAnchorSequence::itemsAboutToRemove, watchContext, [this] {
                 sourcesDirty = true;
             });
             QObject::connect(anchors, &DynamicMixingAnchorSequence::itemInserted, watchContext, [this, watchAnchor](DynamicMixingAnchor *anchor, DynamicMixingAnchorSequence *) {
@@ -911,7 +911,9 @@ namespace dspx {
         for (Note *note : notes->asRange()) {
             installNoteWatcher(note);
         }
-        QObject::connect(notes, &NoteSequence::itemAboutToRemove, watchContext, [this](Note *note, NoteSequence *) { markNote(note->handle().d); });
+        QObject::connect(notes, &NoteSequence::itemsAboutToRemove, watchContext, [this](const QList<Note *> &items) {
+            for (auto *note : items) markNote(note->handle().d);
+        });
         QObject::connect(notes, &NoteSequence::itemInserted, watchContext, [this](Note *note, NoteSequence *) {
             installNoteWatcher(note);
             markNote(note->handle().d);
@@ -921,7 +923,9 @@ namespace dspx {
         for (Tempo *tempo : tempos->asRange()) {
             installTempoWatcher(tempo);
         }
-        QObject::connect(tempos, &TempoSequence::itemAboutToRemove, watchContext, [this](Tempo *tempo) { pendingTempoIds.insert(tempo->handle().d); });
+        QObject::connect(tempos, &TempoSequence::itemsAboutToRemove, watchContext, [this](const QList<Tempo *> &items) {
+            for (auto *tempo : items) pendingTempoIds.insert(tempo->handle().d);
+        });
         QObject::connect(tempos, &TempoSequence::itemInserted, watchContext, [this](Tempo *tempo) {
             installTempoWatcher(tempo);
             pendingTempoIds.insert(tempo->handle().d);

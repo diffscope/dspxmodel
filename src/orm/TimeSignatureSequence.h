@@ -109,6 +109,11 @@ namespace dspx {
         void itemInserted(TimeSignature *item);
         void itemAboutToRemove(TimeSignature *item);
         void itemRemoved(TimeSignature *item);
+        void itemsAboutToInsert(const QList<TimeSignature *> &items);
+        void itemsInserted(const QList<TimeSignature *> &items);
+        void itemsAboutToRemove(const QList<TimeSignature *> &items);
+        void itemsRemoved(const QList<TimeSignature *> &items);
+        void itemsUpdated(const QList<TimeSignature *> &items);
 
     private:
         ~TimeSignatureSequence() override;

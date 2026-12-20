@@ -12,6 +12,7 @@
 #include <dspxmodelORM/Parameter.h>
 #include <dspxmodelORM/SingingClip.h>
 #include <dspxmodelORM/private/Model_p.h>
+#include <dspxmodelORM/private/ORMBinding_p.h>
 #include <dspxmodelORM/private/ORMUtils_p.h>
 
 namespace dspx {
@@ -71,11 +72,13 @@ namespace dspx {
         if (!notify) {
             return;
         }
-        if (sizeChanged) {
-            emit q->sizeChanged(size);
-        }
-        emit q->keysChanged();
-        emit q->itemsChanged();
+        orm::ColumnNotificationScope::notify(q, [sizeChanged, newSize](ParameterMap *target) {
+            if (sizeChanged) {
+                emit target->sizeChanged(newSize);
+            }
+            emit target->keysChanged();
+            emit target->itemsChanged();
+        });
     }
 
     ParameterMap::ParameterMap(SingingClip *singingClip)

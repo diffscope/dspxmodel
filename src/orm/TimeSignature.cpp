@@ -52,7 +52,7 @@ namespace dspx {
                 .table = Schema::timeSignatureTable(),
                 .membershipColumns = {Schema::timeSignatureParent().column()},
                 .orderColumns = {Schema::timeSignatureIndexColumn()},
-                .moveSemantics = MoveSemantics::None,
+                .linkColumns = {Schema::timeSignaturePreviousItemColumn(), Schema::timeSignatureNextItemColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) { return model.ensure<TimeSignature>(snapshot); },
                 .find = [](ModelPrivate &model, Handle handle) { return model.find<TimeSignature>(handle); },
                 .removeObject = [](ModelPrivate &model, Handle handle) { model.timeSignatureObjects.remove(handle); },
@@ -61,18 +61,9 @@ namespace dspx {
                 .ownerForSnapshot = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) {
                     return model.isModelValue(orm::snapshotValue(snapshot, Schema::timeSignatureParent().column())) ? model.timeSignatures : nullptr;
                 },
-                .ownerForChange = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change, bool oldValue) {
-                    if (change.column == Schema::timeSignatureParent().column()) {
-                        return model.isModelValue(oldValue ? change.oldValue : change.newValue) ? model.timeSignatures : nullptr;
-                    }
-                    return model.timeSignatures;
-                },
                 .setOwner = [](TimeSignature *item, TimeSignatureSequence *owner, bool notify) { TimeSignaturePrivate::get(item)->setSequence(owner, notify); },
                 .refreshOwner = [](TimeSignatureSequence *owner, bool notify) { TimeSignatureSequencePrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](TimeSignatureSequence *owner, TimeSignature *item, TimeSignatureSequence *) { emit owner->itemAboutToInsert(item); },
-                .itemInserted = [](TimeSignatureSequence *owner, TimeSignature *item, TimeSignatureSequence *) { emit owner->itemInserted(item); },
-                .itemAboutToRemove = [](TimeSignatureSequence *owner, TimeSignature *item, TimeSignatureSequence *) { emit owner->itemAboutToRemove(item); },
-                .itemRemoved = [](TimeSignatureSequence *owner, TimeSignature *item, TimeSignatureSequence *) { emit owner->itemRemoved(item); },
+                .ownerForObject = [](TimeSignature *item) { return item->timeSignatureSequence(); },
             });
             return binding;
         }
@@ -113,17 +104,7 @@ namespace dspx {
     }
 
     void TimeSignature::setIndex(int index) {
-        auto *modelData = ModelPrivate::get(model());
-        if (modelData->deferMutation(this, &TimeSignature::setIndex, index)) {
-            return;
-        }
-        const auto itemId = orm::idFromHandle(handle());
-        const auto snapshot = modelData->engine->read(itemId);
-        const auto currentIndex = static_cast<int>(orm::snapshotValue(snapshot, Schema::timeSignatureIndexColumn()).asInt64());
-        if (currentIndex == index) {
-            return;
-        }
-        modelData->update(handle(), Schema::timeSignatureIndexColumn(), dini::Value(static_cast<std::int64_t>(index)));
+        ModelPrivate::get(model())->updateIfChanged(handle(), Schema::timeSignatureIndexColumn(), dini::Value(static_cast<std::int64_t>(index)));
     }
 
     int TimeSignature::numerator() const {

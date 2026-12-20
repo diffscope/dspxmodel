@@ -90,7 +90,7 @@ namespace dspx {
                 .table = Schema::clipTable(),
                 .membershipColumns = {Schema::clipParent().column()},
                 .orderColumns = {Schema::clipPositionColumn(), Schema::clipClipLengthColumn()},
-                .moveSemantics = MoveSemantics::BetweenOwners,
+                .linkColumns = {Schema::clipPreviousItemColumn(), Schema::clipNextItemColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) { return model.ensure<Clip>(snapshot); },
                 .find = [](ModelPrivate &model, Handle handle) { return model.find<Clip>(handle); },
                 .removeObject = [](ModelPrivate &model, Handle handle) {
@@ -103,23 +103,9 @@ namespace dspx {
                 .ownerForSnapshot = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) {
                     return clipOwnerFromValue(model, orm::snapshotValue(snapshot, Schema::clipParent().column()));
                 },
-                .ownerForChange = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change, bool oldValue) {
-                    if (change.column == Schema::clipParent().column()) {
-                        return clipOwnerFromValue(model, oldValue ? change.oldValue : change.newValue);
-                    }
-                    auto *clip = model.find<Clip>(orm::handleFromId(change.itemId));
-                    return clip ? clip->clipSequence() : nullptr;
-                },
                 .setOwner = [](Clip *item, ClipSequence *owner, bool notify) { ClipPrivate::get(item)->setSequence(owner, notify); },
                 .refreshOwner = [](ClipSequence *owner, bool notify) { ClipSequencePrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](ClipSequence *owner, Clip *item, ClipSequence *movedFrom) { emit owner->itemAboutToInsert(item, movedFrom); },
-                .itemInserted = [](ClipSequence *owner, Clip *item, ClipSequence *movedFrom) { emit owner->itemInserted(item, movedFrom); },
-                .itemAboutToRemove = [](ClipSequence *owner, Clip *item, ClipSequence *movedTo) { emit owner->itemAboutToRemove(item, movedTo); },
-                .itemRemoved = [](ClipSequence *owner, Clip *item, ClipSequence *movedTo) { emit owner->itemRemoved(item, movedTo); },
-                .itemsAboutToInsert = [](ClipSequence *owner, const QList<Clip *> &items) { emit owner->itemsAboutToInsert(items); },
-                .itemsInserted = [](ClipSequence *owner, const QList<Clip *> &items) { emit owner->itemsInserted(items); },
-                .itemsAboutToRemove = [](ClipSequence *owner, const QList<Clip *> &items) { emit owner->itemsAboutToRemove(items); },
-                .itemsRemoved = [](ClipSequence *owner, const QList<Clip *> &items) { emit owner->itemsRemoved(items); },
+                .ownerForObject = [](Clip *item) { return item->clipSequence(); },
             });
             return binding;
         }

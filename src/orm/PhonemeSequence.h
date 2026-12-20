@@ -130,6 +130,11 @@ namespace dspx {
         void itemInserted(Phoneme *item, PhonemeSequence *sequenceFromWhichMoved = nullptr);
         void itemAboutToRemove(Phoneme *item, PhonemeSequence *sequenceToWhichMoved = nullptr);
         void itemRemoved(Phoneme *item, PhonemeSequence *sequenceToWhichMoved = nullptr);
+        void itemsAboutToInsert(const QList<Phoneme *> &items, const QList<PhonemeSequence *> &sequencesFromWhichMoved);
+        void itemsInserted(const QList<Phoneme *> &items, const QList<PhonemeSequence *> &sequencesFromWhichMoved);
+        void itemsAboutToRemove(const QList<Phoneme *> &items, const QList<PhonemeSequence *> &sequencesToWhichMoved);
+        void itemsRemoved(const QList<Phoneme *> &items, const QList<PhonemeSequence *> &sequencesToWhichMoved);
+        void itemsUpdated(const QList<Phoneme *> &items);
 
     private:
         ~PhonemeSequence() override;

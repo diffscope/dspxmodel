@@ -300,6 +300,12 @@ namespace dspx {
     }
 
     bool PhonemeSequence::insertItem(Phoneme *item) {
+        auto *modelData = ModelPrivate::get(note()->model());
+        if (role() == Edited && item && item->role() == Phoneme::Edited && modelData->recordingTransaction()) {
+            const auto association = PhonemeSequencePrivate::get(this)->associationValue();
+            if (!association.isNull() && modelData->recordAssociation(item, Schema::phonemeParent().column(),
+                                                                       dini::Value::null(), association)) return true;
+        }
         if (ModelPrivate::get(note()->model())->deferMutation(this, &PhonemeSequence::insertItem, item)) {
             return true;
         }
@@ -314,10 +320,12 @@ namespace dspx {
                 return false;
             }
             emit itemAboutToInsert(item, nullptr);
+            emit itemsAboutToInsert({item}, {nullptr});
             d->addOriginalItem(item);
             PhonemePrivate::get(item)->setSequence(this, true);
             d->refreshOriginal(true);
             emit itemInserted(item, nullptr);
+            emit itemsInserted({item}, {nullptr});
             return true;
         }
         const auto associationValue = d->associationValue();
@@ -331,6 +339,12 @@ namespace dspx {
     }
 
     bool PhonemeSequence::removeItem(Phoneme *item) {
+        auto *modelData = ModelPrivate::get(note()->model());
+        if (role() == Edited && item && item->role() == Phoneme::Edited && modelData->recordingTransaction()) {
+            const auto association = PhonemeSequencePrivate::get(this)->associationValue();
+            if (!association.isNull() && modelData->recordAssociation(item, Schema::phonemeParent().column(),
+                                                                       association, dini::Value::null())) return true;
+        }
         if (ModelPrivate::get(note()->model())->deferMutation(this, &PhonemeSequence::removeItem, item)) {
             return true;
         }
@@ -340,6 +354,7 @@ namespace dspx {
         Q_D(PhonemeSequence);
         if (d->role == Original) {
             emit itemAboutToRemove(item, nullptr);
+            emit itemsAboutToRemove({item}, {nullptr});
             d->removeOriginalItem(item);
             auto *itemData = PhonemePrivate::get(item);
             itemData->setSequence(nullptr, true);
@@ -347,6 +362,7 @@ namespace dspx {
             itemData->setNextItem(nullptr, true);
             d->refreshOriginal(true);
             emit itemRemoved(item, nullptr);
+            emit itemsRemoved({item}, {nullptr});
             return true;
         }
         ModelPrivate::get(note()->model())->update(item->handle(), {
@@ -356,6 +372,14 @@ namespace dspx {
     }
 
     bool PhonemeSequence::moveItem(Phoneme *item, PhonemeSequence *sequence) {
+        auto *modelData = ModelPrivate::get(note()->model());
+        if (role() == Edited && item && item->role() == Phoneme::Edited && sequence && sequence != this &&
+            sequence->role() == Edited && sequence->note()->model() == note()->model() && modelData->recordingTransaction()) {
+            const auto oldAssociation = PhonemeSequencePrivate::get(this)->associationValue();
+            const auto newAssociation = PhonemeSequencePrivate::get(sequence)->associationValue();
+            if (!oldAssociation.isNull() && !newAssociation.isNull() &&
+                modelData->recordAssociation(item, Schema::phonemeParent().column(), oldAssociation, newAssociation)) return true;
+        }
         if (ModelPrivate::get(note()->model())->deferMutation(this, &PhonemeSequence::moveItem, item, sequence)) {
             return true;
         }
@@ -368,6 +392,8 @@ namespace dspx {
             auto *targetData = PhonemeSequencePrivate::get(sequence);
             emit itemAboutToRemove(item, sequence);
             emit sequence->itemAboutToInsert(item, this);
+            emit itemsAboutToRemove({item}, {sequence});
+            emit sequence->itemsAboutToInsert({item}, {this});
             d->removeOriginalItem(item);
             targetData->addOriginalItem(item);
             PhonemePrivate::get(item)->setSequence(sequence, true);
@@ -375,6 +401,8 @@ namespace dspx {
             targetData->refreshOriginal(true);
             emit itemRemoved(item, sequence);
             emit sequence->itemInserted(item, this);
+            emit itemsRemoved({item}, {sequence});
+            emit sequence->itemsInserted({item}, {this});
             return true;
         }
         const auto associationValue = PhonemeSequencePrivate::get(sequence)->associationValue();
@@ -409,16 +437,14 @@ namespace dspx {
         if (ModelPrivate::get(note()->model())->deferMutation(this, &PhonemeSequence::fromOpenDSPX, phonemes)) {
             return;
         }
-        while (size() > 0) {
-            removeItem(firstItem());
+        if (role() == Edited) {
+            ModelPrivate::get(note()->model())->clearAssociatedSequence(this);
+            orm::insertPhonemesFromOpenDSPX(note(), phonemes);
+            return;
         }
+        while (size() > 0) removeItem(firstItem());
         for (const auto &source : phonemes) {
-            if (role() != Original) {
-                orm::createPhonemeFromOpenDSPX(note()->model(), source, note()->handle());
-                continue;
-            }
-            auto *phoneme = role() == Original ? note()->model()->createOriginalPhoneme()
-                                               : note()->model()->createPhoneme();
+            auto *phoneme = note()->model()->createOriginalPhoneme();
             phoneme->fromOpenDSPX(source);
             insertItem(phoneme);
         }

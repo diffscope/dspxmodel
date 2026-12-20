@@ -56,12 +56,7 @@ namespace dspx {
                 },
                 .setOwner = [](Track *item, TrackList *owner, bool notify) { TrackPrivate::get(item)->setTrackList(owner, notify); },
                 .refreshOwner = [](TrackList *owner, bool notify, bool itemsChanged) { TrackListPrivate::get(owner)->refresh(notify, itemsChanged); },
-                .itemAboutToInsert = [](TrackList *owner, int index, Track *item, TrackList *) { emit owner->itemAboutToInsert(index, item); },
-                .itemInserted = [](TrackList *owner, int index, Track *item, TrackList *) { emit owner->itemInserted(index, item); },
-                .itemAboutToRemove = [](TrackList *owner, int index, Track *item, TrackList *) { emit owner->itemAboutToRemove(index, item); },
-                .itemRemoved = [](TrackList *owner, int index, Track *item, TrackList *) { emit owner->itemRemoved(index, item); },
-                .aboutToRotate = [](TrackList *owner, int left, int middle, int right) { emit owner->aboutToRotate(left, middle, right); },
-                .rotated = [](TrackList *owner, int left, int middle, int right) { emit owner->rotated(left, middle, right); },
+                .ownerForObject = [](Track *item) { return item->trackList(); },
             });
             return binding;
         }
@@ -98,10 +93,10 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *list) { emit list->sizeChanged(list->size()); });
         }
         if (orderChanged) {
-            emit q->itemsChanged();
+            orm::ColumnNotificationScope::notify(q, [](auto *list) { emit list->itemsChanged(); });
         }
     }
 
@@ -139,18 +134,21 @@ namespace dspx {
     }
 
     bool TrackList::insertItem(int index, Track *item) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordListInsertion(Schema::trackList(), orm::valueFromHandle(modelData->modelHandle), index, item)) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &TrackList::insertItem, index, item)) {
             return true;
         }
         if (index < 0 || !item || item->trackList()) {
             return false;
         }
-        auto *modelData = ModelPrivate::get(model());
         modelData->update(item->handle(), Schema::trackParent().column(), orm::valueFromHandle(modelData->modelHandle), dini::AssociationUpdateOptions {.targetIndex = static_cast<std::size_t>(index)});
         return true;
     }
 
     Track *TrackList::removeItem(int index) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordListRemoval(Schema::trackList(), orm::valueFromHandle(modelData->modelHandle), index)) return nullptr;
         if (ModelPrivate::get(model())->deferMutation(this, &TrackList::removeItem, index)) {
             return nullptr;
         }
@@ -163,6 +161,8 @@ namespace dspx {
     }
 
     bool TrackList::rotate(int leftIndex, int middleIndex, int rightIndex) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordListRotation(Schema::trackList(), orm::valueFromHandle(modelData->modelHandle), leftIndex, middleIndex, rightIndex)) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &TrackList::rotate, leftIndex, middleIndex, rightIndex)) {
             return true;
         }
@@ -190,14 +190,22 @@ namespace dspx {
         if (ModelPrivate::get(model())->deferMutation(this, &TrackList::fromOpenDSPX, tracks)) {
             return;
         }
-        while (size() > 0) {
-            removeItem(size() - 1);
-        }
+        auto *modelData = ModelPrivate::get(model());
+        const auto oldSize = size();
+        modelData->applyBatch([&] {
+            for (int i = oldSize; i > 0; --i) removeItem(i - 1);
+        });
+        QList<Track *> items;
+        items.reserve(static_cast<qsizetype>(tracks.size()));
         for (const auto &source : tracks) {
             auto track = model()->createTrack();
             track->fromOpenDSPX(source);
-            insertItem(size(), track);
+            items.append(track);
         }
+        const auto start = size();
+        modelData->applyBatch([&] {
+            for (qsizetype i = 0; i < items.size(); ++i) insertItem(start + static_cast<int>(i), items[i]);
+        });
     }
 
 }

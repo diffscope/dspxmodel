@@ -42,7 +42,7 @@ namespace dspx {
          * @brief Sets position.
          * @pre model()->document()->transaction() != nullptr && model()->document()->transaction()->state() == dini::TransactionState::Active.
          * @pre position >= 0.
-         * @pre If tempoSequence() != nullptr, no other item in tempoSequence() has position.
+         * @pre If tempoSequence() != nullptr, no other item in tempoSequence() has position after the applied group.
          * @post position() == position.
          */
         void setPosition(int position);

@@ -216,6 +216,12 @@ namespace dspx {
     }
 
     bool AnchorNodeSequence::insertItem(AnchorNode *item) {
+        auto *modelData = ModelPrivate::get(parameter()->model());
+        if (modelData->recordingTransaction()) {
+            const auto association = AnchorNodeSequencePrivate::get(this)->associationValue();
+            if (!association.isNull() && modelData->recordAssociation(item, Schema::anchorNodeParent().column(),
+                                                                       dini::Value::null(), association)) return true;
+        }
         if (ModelPrivate::get(parameter()->model())->deferMutation(this, &AnchorNodeSequence::insertItem, item)) {
             return true;
         }
@@ -234,6 +240,12 @@ namespace dspx {
     }
 
     bool AnchorNodeSequence::removeItem(AnchorNode *item) {
+        auto *modelData = ModelPrivate::get(parameter()->model());
+        if (modelData->recordingTransaction()) {
+            const auto association = AnchorNodeSequencePrivate::get(this)->associationValue();
+            if (!association.isNull() && modelData->recordAssociation(item, Schema::anchorNodeParent().column(),
+                                                                       association, dini::Value::null())) return true;
+        }
         if (ModelPrivate::get(parameter()->model())->deferMutation(this, &AnchorNodeSequence::removeItem, item)) {
             return true;
         }
@@ -247,6 +259,14 @@ namespace dspx {
     }
 
     bool AnchorNodeSequence::moveItem(AnchorNode *item, AnchorNodeSequence *sequence) {
+        auto *modelData = ModelPrivate::get(parameter()->model());
+        if (modelData->recordingTransaction() && sequence && sequence != this &&
+            sequence->parameter()->model() == parameter()->model()) {
+            const auto oldAssociation = AnchorNodeSequencePrivate::get(this)->associationValue();
+            const auto newAssociation = AnchorNodeSequencePrivate::get(sequence)->associationValue();
+            if (!oldAssociation.isNull() && !newAssociation.isNull() &&
+                modelData->recordAssociation(item, Schema::anchorNodeParent().column(), oldAssociation, newAssociation)) return true;
+        }
         if (ModelPrivate::get(parameter()->model())->deferMutation(this, &AnchorNodeSequence::moveItem, item, sequence)) {
             return true;
         }

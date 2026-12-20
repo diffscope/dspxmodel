@@ -248,15 +248,25 @@ namespace dspx {
     }
 
     bool VibratoPointDataArray::splice(int index, int length, const QList<QPointF> &values) {
+        Q_D(VibratoPointDataArray);
+        auto *modelData = ModelPrivate::get(note()->model());
+        if (auto *transaction = modelData->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && index >= 0 && length >= 0 &&
+            values.size() <= std::numeric_limits<int>::max()) {
+            if (const auto relation = d->relationHandle()) {
+                transaction->spliceBinary(orm::idFromHandle(relation), Schema::noteVibratoPointDataColumn(),
+                    orm::byteOffset(index, recordSize), orm::byteOffset(length, recordSize), encode(values),
+                    orm::maxDenseByteLength(recordSize));
+                return true;
+            }
+        }
         if (ModelPrivate::get(note()->model())->deferMutation(this, &VibratoPointDataArray::splice, index, length, values)) {
             return true;
         }
-        Q_D(VibratoPointDataArray);
         if (index < 0 || length < 0 || index > d->size || length > d->size - index ||
             values.size() > std::numeric_limits<int>::max() - (d->size - length)) {
             return false;
         }
-        auto *modelData = ModelPrivate::get(note()->model());
         auto *transaction = modelData->requireTransaction();
         const auto relation = values.isEmpty() ? d->relationHandle() : d->ensureRelation(*transaction);
         emit aboutToSplice(index, length, values);
@@ -272,14 +282,23 @@ namespace dspx {
     }
 
     bool VibratoPointDataArray::rotate(int first, int middle, int last) {
+        Q_D(VibratoPointDataArray);
+        auto *modelData = ModelPrivate::get(note()->model());
+        if (auto *transaction = modelData->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && first >= 0 &&
+            middle >= first && last >= middle) {
+            if (const auto relation = d->relationHandle()) {
+                transaction->rotateBinary(orm::idFromHandle(relation), Schema::noteVibratoPointDataColumn(),
+                    orm::byteOffset(first, recordSize), orm::byteOffset(middle, recordSize), orm::byteOffset(last, recordSize));
+                return true;
+            }
+        }
         if (ModelPrivate::get(note()->model())->deferMutation(this, &VibratoPointDataArray::rotate, first, middle, last)) {
             return true;
         }
-        Q_D(VibratoPointDataArray);
         if (first < 0 || middle < first || last < middle || last > d->size) {
             return false;
         }
-        auto *modelData = ModelPrivate::get(note()->model());
         auto *transaction = modelData->requireTransaction();
         const auto relation = d->ensureRelation(*transaction);
         emit aboutToRotate(first, middle, last);

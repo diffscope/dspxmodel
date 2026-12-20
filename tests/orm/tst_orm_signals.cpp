@@ -15,14 +15,20 @@
 
 #include <opendspx/param.h>
 #include <opendspx/note.h>
+#include <opendspx/phoneme.h>
+#include <opendspx/track.h>
 
 #include <dspxmodelCore/Schema.h>
 #include <dspxmodelORM/AnchorNode.h>
 #include <dspxmodelORM/AnchorNodeSequence.h>
 #include <dspxmodelORM/AudioClip.h>
 #include <dspxmodelORM/ClipSequence.h>
+#include <dspxmodelORM/DynamicMixingAnchor.h>
+#include <dspxmodelORM/DynamicMixingAnchorSequence.h>
 #include <dspxmodelORM/FreeValueDataArray.h>
 #include <dspxmodelORM/Model.h>
+#include <dspxmodelORM/KeySignature.h>
+#include <dspxmodelORM/KeySignatureSequence.h>
 #include <dspxmodelORM/Note.h>
 #include <dspxmodelORM/NoteSequence.h>
 #include <dspxmodelORM/Parameter.h>
@@ -34,6 +40,9 @@
 #include <dspxmodelORM/SingleSinger.h>
 #include <dspxmodelORM/Sources.h>
 #include <dspxmodelORM/Tempo.h>
+#include <dspxmodelORM/TempoSequence.h>
+#include <dspxmodelORM/TimeSignature.h>
+#include <dspxmodelORM/TimeSignatureSequence.h>
 #include <dspxmodelORM/Track.h>
 #include <dspxmodelORM/TrackList.h>
 #include <dspxmodelORM/VibratoPointDataArray.h>
@@ -59,12 +68,22 @@ private slots:
     void undoDataArraySpliceEmitsSingleSignal();
     void anchorImportPreservesOrderSignalsAndRecovery();
     void singletonAnchorImportsCreateUndoStep();
+    void singletonTrackImportUsesBatch();
+    void editedPhonemeImportsUseBatch();
     void transactionBatchPreservesSignalSnapshots();
     void transactionBatchDiscardsOrmImportAndMutations();
     void failedTransactionBatchRestoresOrmState();
     void coalescedGeometryNotifiesFinalState();
     void coalescedMembershipNotifiesGroup();
+    void coalescedClipMembershipAggregatesCounts();
+    void initializedTableInsertionsValidateParentsAndRestoreLinks();
     void groupedDestructionUpdatesSurvivors();
+    void coalescedAnchorMembershipAndUniquePlacement();
+    void coalescedUniqueOrderedPositions();
+    void coalescedDenseArraysMergeSplicesAndRotations();
+    void coalescedTrackListNotifiesContiguousRanges();
+    void coalescedPropertyGroupsNotifyTheirContainers();
+    void membershipGroupsIdentifyMoveCounterparts();
     void entityGroupsReuseSlotsAfterDeferredDeletion();
     void modelDestroysGroupedNotesAndOriginalPhonemes();
 };
@@ -772,16 +791,20 @@ void OrmSignalsTest::anchorImportPreservesOrderSignalsAndRecovery() {
     QList<int> insertedPositions;
     {
         QObject listener;
-        connect(sequence, &AnchorNodeSequence::itemAboutToInsert, &listener, [&](AnchorNode *node) {
-            QVERIFY(!node->anchorNodeSequence());
-            QVERIFY(!node->previousItem());
-            QVERIFY(!node->nextItem());
+        connect(sequence, &AnchorNodeSequence::itemsAboutToInsert, &listener, [&](const QList<AnchorNode *> &nodes) {
             QCOMPARE(sequence->size(), aboutToInsertPositions.size());
-            aboutToInsertPositions.append(node->x());
+            for (auto *node : nodes) {
+                QVERIFY(!node->anchorNodeSequence());
+                QVERIFY(!node->previousItem());
+                QVERIFY(!node->nextItem());
+                aboutToInsertPositions.append(node->x());
+            }
         });
-        connect(sequence, &AnchorNodeSequence::itemInserted, &listener, [&](AnchorNode *node) {
-            QCOMPARE(node->anchorNodeSequence(), sequence);
-            insertedPositions.append(node->x());
+        connect(sequence, &AnchorNodeSequence::itemsInserted, &listener, [&](const QList<AnchorNode *> &nodes) {
+            for (auto *node : nodes) {
+                QCOMPARE(node->anchorNodeSequence(), sequence);
+                insertedPositions.append(node->x());
+            }
             QCOMPARE(sequence->size(), insertedPositions.size());
             const auto [first, last] = std::minmax_element(insertedPositions.cbegin(), insertedPositions.cend());
             QVERIFY(sequence->firstItem());
@@ -841,7 +864,18 @@ void OrmSignalsTest::singletonAnchorImportsCreateUndoStep() {
     });
     input.edited = {curve};
     input.transform = {curve};
-    context.withTransaction([&] { parameter->fromOpenDSPX(input); });
+    int insertions = 0;
+    {
+        QObject listener;
+        const auto verifyBatch = [&] {
+            QVERIFY(context.document.transaction()->isApplyingBatch());
+            ++insertions;
+        };
+        connect(parameter->anchorEdited(), &AnchorNodeSequence::itemsInserted, &listener, verifyBatch);
+        connect(parameter->anchorTransform(), &AnchorNodeSequence::itemsInserted, &listener, verifyBatch);
+        context.withTransaction([&] { parameter->fromOpenDSPX(input); });
+    }
+    QCOMPARE(insertions, 2);
     QCOMPARE(parameter->anchorEdited()->size(), 1);
     QCOMPARE(parameter->anchorTransform()->size(), 1);
     QCOMPARE(context.document.engine()->undoHistory().size(), std::size_t {1});
@@ -852,6 +886,61 @@ void OrmSignalsTest::singletonAnchorImportsCreateUndoStep() {
     context.document.engine()->redo();
     QCOMPARE(parameter->anchorEdited()->size(), 1);
     QCOMPARE(parameter->anchorTransform()->size(), 1);
+}
+
+void OrmSignalsTest::singletonTrackImportUsesBatch() {
+    OrmTestContext context;
+    auto *tracks = context.model.tracks();
+    int insertions = 0, removals = 0;
+    QObject listener;
+    connect(tracks, &TrackList::itemsInserted, &listener, [&](int index, const QList<Track *> &items) {
+        QVERIFY(context.document.transaction()->isApplyingBatch());
+        QCOMPARE(index, 0);
+        QCOMPARE(items.size(), 1);
+        ++insertions;
+    });
+    connect(tracks, &TrackList::itemsRemoved, &listener, [&](int index, const QList<Track *> &items) {
+        QVERIFY(context.document.transaction()->isApplyingBatch());
+        QCOMPARE(index, 0);
+        QCOMPARE(items.size(), 1);
+        ++removals;
+    });
+    context.withTransaction([&] { tracks->fromOpenDSPX({opendspx::Track{}}); });
+    QCOMPARE(tracks->size(), 1);
+    QCOMPARE(insertions, 1);
+    context.withTransaction([&] { tracks->fromOpenDSPX({}); });
+    QCOMPARE(tracks->size(), 0);
+    QCOMPARE(removals, 1);
+}
+
+void OrmSignalsTest::editedPhonemeImportsUseBatch() {
+    OrmTestContext context;
+    Note *note = nullptr;
+    context.withTransaction([&] { note = context.model.createNote(); });
+    auto *sequence = note->editedPhonemes();
+    QList<qsizetype> groupSizes;
+    QObject listener;
+    connect(sequence, &PhonemeSequence::itemsInserted, &listener, [&](const QList<Phoneme *> &items) {
+        QVERIFY(context.document.transaction()->isApplyingBatch());
+        groupSizes.append(items.size());
+        for (auto *item : items) QCOMPARE(item->phonemeSequence(), sequence);
+    });
+    const opendspx::Phoneme one{.language = "cmn", .token = "a", .start = 0, .onset = true};
+    const opendspx::Phoneme two{.language = "cmn", .token = "b", .start = 20, .onset = false};
+    const opendspx::Phoneme three{.language = "cmn", .token = "c", .start = 40, .onset = false};
+    context.withTransaction([&] { sequence->fromOpenDSPX({one}); });
+    QCOMPARE(sequence->size(), 1);
+    context.withTransaction([&] { sequence->fromOpenDSPX({one, two, three}); });
+    QCOMPARE(sequence->size(), 3);
+    QCOMPARE(groupSizes, (QList<qsizetype>{1, 3}));
+    QCOMPARE(sequence->firstItem()->nextItem()->token(), QStringLiteral("b"));
+    QCOMPARE(sequence->lastItem()->previousItem()->token(), QStringLiteral("b"));
+    sequence->disconnect(&listener);
+    context.document.engine()->undo();
+    QCOMPARE(sequence->size(), 1);
+    QCOMPARE(sequence->firstItem()->token(), QStringLiteral("a"));
+    context.document.engine()->redo();
+    QCOMPARE(sequence->size(), 3);
 }
 
 void OrmSignalsTest::transactionBatchPreservesSignalSnapshots() {
@@ -1128,6 +1217,7 @@ void OrmSignalsTest::coalescedGeometryNotifiesFinalState() {
         QVERIFY(clip->notes()->insertItem(b));
         QVERIFY(clip->notes()->insertItem(c));
     });
+    QSignalSpy content(clip->notes(), &NoteSequence::itemsUpdated);
     QObject listener;
     int notifications = 0;
     auto verify = [&] {
@@ -1161,6 +1251,8 @@ void OrmSignalsTest::coalescedGeometryNotifiesFinalState() {
         transaction->applyBatch();
     });
     QCOMPARE(notifications, 5);
+    QCOMPARE(content.size(), 1);
+    QCOMPARE(content.first().first().value<QList<Note *>>().size(), 3);
     a->disconnect(&listener);
     b->disconnect(&listener);
     c->disconnect(&listener);
@@ -1172,6 +1264,16 @@ void OrmSignalsTest::coalescedGeometryNotifiesFinalState() {
     QCOMPARE(a->position(), 180);
     QCOMPARE(clip->notes()->firstItem(), c);
     QVERIFY(a->overlapped());
+    content.clear();
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        a->setOriginalPronunciation("a");
+        QCOMPARE(content.size(), 0);
+        transaction->applyBatch();
+    });
+    QCOMPARE(content.size(), 1);
+    QCOMPARE(content.first().first().value<QList<Note *>>(), (QList<Note *>{a}));
 }
 
 void OrmSignalsTest::coalescedMembershipNotifiesGroup() {
@@ -1253,7 +1355,12 @@ void OrmSignalsTest::groupedDestructionUpdatesSurvivors() {
     QSignalSpy aboutTo(sequence, &NoteSequence::itemsAboutToRemove);
     QSignalSpy removed(sequence, &NoteSequence::itemsRemoved);
     context.withTransaction([&] {
-        QVERIFY(context.model.destroyItems({notes[1], notes[2], notes[3]}));
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        for (auto *item : {notes[1], notes[2], notes[3]}) {
+            QVERIFY(context.model.destroyItem(item));
+        }
+        transaction->applyBatch();
     });
     QCOMPARE(aboutTo.count(), 1);
     QCOMPARE(removed.count(), 1);
@@ -1268,6 +1375,466 @@ void OrmSignalsTest::groupedDestructionUpdatesSurvivors() {
     context.document.engine()->redo();
     QCOMPARE(sequence->size(), 2);
     QVERIFY(!notes[4]->overlapped());
+}
+
+void OrmSignalsTest::coalescedClipMembershipAggregatesCounts() {
+    OrmTestContext context;
+    Track *track = nullptr;
+    QList<Clip *> clips;
+    context.withTransaction([&] {
+        track = context.model.createTrack();
+        QVERIFY(context.model.tracks()->insertItem(0, track));
+        clips = {context.model.createSingingClip(), context.model.createAudioClip(), context.model.createSingingClip()};
+    });
+    auto *sequence = track->clips();
+    QSignalSpy singing(sequence, &ClipSequence::singingClipCountChanged);
+    QSignalSpy audio(sequence, &ClipSequence::audioClipCountChanged);
+    QSignalSpy membership(sequence, &ClipSequence::itemsInserted);
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        for (auto *clip : clips) QVERIFY(sequence->insertItem(clip));
+        transaction->applyBatch();
+    });
+    QCOMPARE(sequence->size(), 3);
+    QCOMPARE(sequence->singingClipCount(), 2);
+    QCOMPARE(sequence->audioClipCount(), 1);
+    QCOMPARE(singing.size(), 1);
+    QCOMPARE(singing.front().front().toInt(), 2);
+    QCOMPARE(audio.size(), 1);
+    QCOMPARE(membership.size(), 1);
+    context.document.engine()->undo();
+    QCOMPARE(sequence->size(), 0);
+    QCOMPARE(sequence->singingClipCount(), 0);
+    QCOMPARE(sequence->audioClipCount(), 0);
+    context.document.engine()->redo();
+    QCOMPARE(sequence->size(), 3);
+    QCOMPARE(sequence->singingClipCount(), 2);
+    QCOMPARE(sequence->audioClipCount(), 1);
+}
+
+void OrmSignalsTest::initializedTableInsertionsValidateParentsAndRestoreLinks() {
+    OrmTestContext context;
+    Track *track = nullptr;
+    AudioClip *audio = nullptr;
+    SingingClip *singing = nullptr;
+    context.withTransaction([&] {
+        track = context.model.createTrack();
+        audio = context.model.createAudioClip();
+        singing = context.model.createSingingClip();
+        QVERIFY(context.model.tracks()->insertItem(0, track));
+        QVERIFY(track->clips()->insertItem(audio));
+        QVERIFY(track->clips()->insertItem(singing));
+    });
+    const auto invalidParent = dini::Value(static_cast<std::uint64_t>(audio->handle().d));
+    for (bool batched : {false, true}) {
+        auto transaction = context.document.engine()->beginTransaction();
+        context.document.setTransaction(&transaction);
+        const auto insert = [&] {
+            transaction.insert(Schema::noteTable(), {{Schema::noteParent().column(), invalidParent}});
+        };
+        if (batched) {
+            transaction.beginBatch();
+            insert();
+            insert();
+            QVERIFY_THROWS_EXCEPTION(dini::ConstraintError, transaction.applyBatch());
+        } else {
+            QVERIFY_THROWS_EXCEPTION(dini::ConstraintError, insert());
+        }
+        transaction.rollback();
+        context.document.setTransaction(nullptr);
+    }
+    auto *notes = singing->notes();
+    int groups = 0;
+    QObject listener;
+    connect(notes, &NoteSequence::itemsAboutToInsert, &listener, [&](const QList<Note *> &items) {
+        QCOMPARE(notes->size(), 0);
+        QCOMPARE(items.size(), 2);
+        for (auto *note : items) {
+            QVERIFY(!note->noteSequence());
+            QVERIFY(!note->previousItem());
+            QVERIFY(!note->nextItem());
+        }
+        ++groups;
+    });
+    const auto parent = dini::Value(static_cast<std::uint64_t>(singing->handle().d));
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        for (int pos : {0, 100}) {
+            transaction->insert(Schema::noteTable(), {
+                {Schema::noteParent().column(), parent},
+                {Schema::notePositionColumn(), dini::Value(static_cast<std::int64_t>(pos))},
+                {Schema::noteLengthColumn(), dini::Value(std::int64_t{200})},
+            });
+        }
+        transaction->applyBatch();
+    });
+    QCOMPARE(groups, 1);
+    QCOMPARE(notes->size(), 2);
+    QCOMPARE(notes->firstItem()->nextItem(), notes->lastItem());
+    QCOMPARE(notes->lastItem()->previousItem(), notes->firstItem());
+    QVERIFY(notes->firstItem()->overlapped());
+    QVERIFY(notes->lastItem()->overlapped());
+    notes->disconnect(&listener);
+    context.document.engine()->undo();
+    QCOMPARE(notes->size(), 0);
+    context.document.engine()->redo();
+    QCOMPARE(notes->size(), 2);
+    QCOMPARE(notes->firstItem()->nextItem(), notes->lastItem());
+    QVERIFY(notes->firstItem()->overlapped());
+    QVERIFY(notes->lastItem()->overlapped());
+}
+
+void OrmSignalsTest::coalescedAnchorMembershipAndUniquePlacement() {
+    OrmTestContext context;
+    Parameter *parameter = nullptr;
+    AnchorNode *first = nullptr, *second = nullptr;
+    context.withTransaction([&] {
+        auto *clip = context.model.createSingingClip();
+        parameter = context.model.createParameter();
+        QVERIFY(clip->parameters()->insertItem(QStringLiteral("pitch"), parameter));
+        first = context.model.createAnchorNode();
+        second = context.model.createAnchorNode();
+        first->setX(10);
+        second->setX(20);
+    });
+    auto *sequence = parameter->anchorEdited();
+    QSignalSpy inserted(sequence, &AnchorNodeSequence::itemsInserted);
+    QSignalSpy removed(sequence, &AnchorNodeSequence::itemsRemoved);
+    QSignalSpy content(sequence, &AnchorNodeSequence::itemsUpdated);
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        QVERIFY(sequence->insertItem(first));
+        QVERIFY(sequence->insertItem(second));
+        transaction->applyBatch();
+    });
+    QCOMPARE(inserted.size(), 1);
+    QCOMPARE(content.size(), 0);
+    QCOMPARE(sequence->size(), 2);
+    QCOMPARE(sequence->firstItem(), first);
+    QObject listener;
+    int changes = 0;
+    connect(first, &AnchorNode::xChanged, &listener, [&] {
+        ++changes;
+        QCOMPARE(first->x(), 20);
+        QCOMPARE(second->x(), 10);
+        QCOMPARE(sequence->firstItem(), second);
+        QCOMPARE(second->nextItem(), first);
+    });
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        first->setX(20);
+        second->setX(10);
+        transaction->applyBatch();
+    });
+    QCOMPARE(changes, 1);
+    QCOMPARE(content.size(), 1);
+    QCOMPARE(content.front().front().value<QList<AnchorNode *>>(), (QList<AnchorNode *>{first, second}));
+    first->disconnect(&listener);
+    context.document.engine()->undo();
+    QCOMPARE(first->x(), 10);
+    QCOMPARE(second->x(), 20);
+    QCOMPARE(sequence->firstItem(), first);
+    QCOMPARE(content.size(), 2);
+    QCOMPARE(content.back().front().value<QList<AnchorNode *>>().size(), 2);
+    context.document.engine()->redo();
+    QCOMPARE(sequence->firstItem(), second);
+    QCOMPARE(content.size(), 3);
+    QCOMPARE(content.back().front().value<QList<AnchorNode *>>().size(), 2);
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        for (auto *item : {first, second}) {
+            QVERIFY(context.model.destroyItem(item));
+        }
+        transaction->applyBatch();
+    });
+    QCOMPARE(removed.size(), 1);
+    QCOMPARE(sequence->size(), 0);
+}
+
+void OrmSignalsTest::coalescedUniqueOrderedPositions() {
+    OrmTestContext context;
+    auto &model = context.model;
+    DynamicMixingAnchor *anchor1 = nullptr, *anchor2 = nullptr;
+    Tempo *tempo1 = nullptr, *tempo2 = nullptr;
+    KeySignature *key1 = nullptr, *key2 = nullptr;
+    TimeSignature *time1 = nullptr, *time2 = nullptr;
+    context.withTransaction([&] {
+        auto *sequence = model.createSources()->dynamicMixingAnchors();
+        anchor1 = model.createDynamicMixingAnchor();
+        anchor2 = model.createDynamicMixingAnchor();
+        anchor1->setPosition(10);
+        anchor2->setPosition(20);
+        QVERIFY(sequence->insertItem(anchor1));
+        QVERIFY(sequence->insertItem(anchor2));
+        tempo1 = model.createTempo();
+        tempo2 = model.createTempo();
+        tempo1->setPosition(10);
+        tempo2->setPosition(20);
+        QVERIFY(model.tempos()->insertItem(tempo1));
+        QVERIFY(model.tempos()->insertItem(tempo2));
+        key1 = model.createKeySignature();
+        key2 = model.createKeySignature();
+        key1->setPosition(10);
+        key2->setPosition(20);
+        QVERIFY(model.keySignatures()->insertItem(key1));
+        QVERIFY(model.keySignatures()->insertItem(key2));
+        time1 = model.createTimeSignature();
+        time2 = model.createTimeSignature();
+        time1->setIndex(10);
+        time2->setIndex(20);
+        QVERIFY(model.timeSignatures()->insertItem(time1));
+        QVERIFY(model.timeSignatures()->insertItem(time2));
+    });
+    auto *sequence = anchor1->dynamicMixingAnchorSequence();
+    QSignalSpy content(sequence, &DynamicMixingAnchorSequence::itemsUpdated);
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        anchor1->setRatio({0.25});
+        anchor1->setPosition(20);
+        anchor2->setRatio({0.75});
+        anchor2->setPosition(10);
+        tempo1->setPosition(20);
+        tempo2->setPosition(10);
+        key1->setPosition(20);
+        key2->setPosition(10);
+        time1->setIndex(20);
+        time2->setIndex(10);
+        transaction->applyBatch();
+    });
+    QCOMPARE(content.size(), 1);
+    QCOMPARE(content.front().front().value<QList<DynamicMixingAnchor *>>(), (QList<DynamicMixingAnchor *>{anchor1, anchor2}));
+    QCOMPARE(anchor1->ratio(), (QList<double>{0.25}));
+    QCOMPARE(anchor2->ratio(), (QList<double>{0.75}));
+    QCOMPARE(anchor2->nextItem(), anchor1);
+    QCOMPARE(tempo2->nextItem(), tempo1);
+    QCOMPARE(key2->nextItem(), key1);
+    QCOMPARE(time2->nextItem(), time1);
+    context.document.engine()->undo();
+    QCOMPARE(anchor1->nextItem(), anchor2);
+    QCOMPARE(tempo1->nextItem(), tempo2);
+    QCOMPARE(key1->nextItem(), key2);
+    QCOMPARE(time1->nextItem(), time2);
+    context.document.engine()->redo();
+    QCOMPARE(anchor2->nextItem(), anchor1);
+    QCOMPARE(tempo2->nextItem(), tempo1);
+    QCOMPARE(key2->nextItem(), key1);
+    QCOMPARE(time2->nextItem(), time1);
+}
+
+void OrmSignalsTest::coalescedDenseArraysMergeSplicesAndRotations() {
+    OrmTestContext context;
+    FreeValueDataArray *values = nullptr;
+    VibratoPointDataArray *points = nullptr;
+    context.withTransaction([&] {
+        values = context.model.createParameter()->freeEdited();
+        points = context.model.createNote()->vibratoAmplitudeControlPoints();
+        QVERIFY(values->splice(0, 0, {1, 2, 3, 4}));
+        QVERIFY(points->splice(0, 0, {{1, 1}, {2, 2}, {3, 3}, {4, 4}}));
+    });
+    QSignalSpy valueSplices(values, &FreeValueDataArray::spliced);
+    QSignalSpy valueRotations(values, &FreeValueDataArray::rotated);
+    QSignalSpy pointSplices(points, &VibratoPointDataArray::spliced);
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        QVERIFY(values->splice(0, 1, {5}));
+        QVERIFY(values->splice(1, 1, {6}));
+        QVERIFY(values->rotate(0, 1, 4));
+        QVERIFY(values->rotate(0, 1, 4));
+        QVERIFY(points->splice(0, 1, {{5, 5}}));
+        QVERIFY(points->splice(1, 1, {{6, 6}}));
+        QCOMPARE(values->slice(0, 4), (QList<QVariant>{1, 2, 3, 4}));
+        transaction->applyBatch();
+    });
+    QCOMPARE(valueSplices.size(), 1);
+    QCOMPARE(valueRotations.size(), 1);
+    QCOMPARE(pointSplices.size(), 1);
+    QCOMPARE(values->slice(0, 4), (QList<QVariant>{3, 4, 5, 6}));
+    QCOMPARE(points->slice(0, 4), (QList<QPointF>{{5, 5}, {6, 6}, {3, 3}, {4, 4}}));
+    context.document.engine()->undo();
+    QCOMPARE(values->slice(0, 4), (QList<QVariant>{1, 2, 3, 4}));
+    QCOMPARE(points->slice(0, 4), (QList<QPointF>{{1, 1}, {2, 2}, {3, 3}, {4, 4}}));
+    context.document.engine()->redo();
+    QCOMPARE(values->slice(0, 4), (QList<QVariant>{3, 4, 5, 6}));
+}
+
+void OrmSignalsTest::coalescedTrackListNotifiesContiguousRanges() {
+    OrmTestContext context;
+    auto *tracks = context.model.tracks();
+    QList<Track *> pending;
+    context.withTransaction([&] {
+        for (int i = 0; i < 4; ++i) pending.append(context.model.createTrack());
+    });
+    QObject listener;
+    int aboutTo = 0, inserted = 0, legacy = 0;
+    connect(tracks, &TrackList::itemsAboutToInsert, &listener, [&](int index, const QList<Track *> &items) {
+        ++aboutTo;
+        QCOMPARE(index, 0);
+        QCOMPARE(items, pending);
+        QCOMPARE(tracks->size(), 0);
+    });
+    connect(tracks, &TrackList::itemsInserted, &listener, [&](int index, const QList<Track *> &items) {
+        ++inserted;
+        QCOMPARE(index, 0);
+        QCOMPARE(items, pending);
+        QCOMPARE(tracks->items(), pending);
+        for (auto *track : items) QCOMPARE(track->trackList(), tracks);
+    });
+    connect(tracks, &TrackList::itemInserted, &listener, [&](int index, Track *item) {
+        ++legacy;
+        QCOMPARE(tracks->size(), 4);
+        QCOMPARE(tracks->item(index), item);
+    });
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        for (int i = 0; i < pending.size(); ++i) QVERIFY(tracks->insertItem(i, pending[i]));
+        transaction->applyBatch();
+    });
+    QCOMPARE(aboutTo, 1);
+    QCOMPARE(inserted, 1);
+    QCOMPARE(legacy, 4);
+    tracks->disconnect(&listener);
+
+    QSignalSpy rotations(tracks, &TrackList::rotated);
+    QSignalSpy removal(tracks, &TrackList::itemsRemoved);
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        QVERIFY(tracks->rotate(0, 1, 4));
+        QVERIFY(tracks->rotate(0, 1, 4));
+        QCOMPARE(tracks->removeItem(1), nullptr);
+        QCOMPARE(tracks->removeItem(1), nullptr);
+        transaction->applyBatch();
+    });
+    QCOMPARE(rotations.size(), 1);
+    QCOMPARE(removal.size(), 1);
+    QCOMPARE(tracks->items(), (QList<Track *>{pending[2], pending[1]}));
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        for (auto *item : {pending[2], pending[1]}) {
+            QVERIFY(context.model.destroyItem(item));
+        }
+        transaction->applyBatch();
+    });
+    QCOMPARE(removal.size(), 2);
+    QCOMPARE(tracks->size(), 0);
+    context.document.engine()->undo();
+    QCOMPARE(tracks->size(), 2);
+}
+
+void OrmSignalsTest::coalescedPropertyGroupsNotifyTheirContainers() {
+    OrmTestContext context;
+    auto *tracks = context.model.tracks();
+    Track *first = nullptr;
+    Track *second = nullptr;
+    context.withTransaction([&] {
+        first = context.model.createTrack();
+        second = context.model.createTrack();
+        QVERIFY(tracks->insertItem(0, first));
+        QVERIFY(tracks->insertItem(1, second));
+    });
+    QStringList notifications;
+    QObject listener;
+    connect(first, &Track::nameChanged, &listener, [&] { notifications.append("first"); });
+    connect(second, &Track::nameChanged, &listener, [&] { notifications.append("second"); });
+    connect(first, &Track::gainChanged, &listener, [&] { notifications.append("gain"); });
+    connect(tracks, &TrackList::itemsUpdated, &listener, [&](const QList<Track *> &items) {
+        QCOMPARE(items, (QList<Track *>{first, second}));
+        QCOMPARE(first->name(), QString("A"));
+        QCOMPARE(second->name(), QString("B"));
+        QCOMPARE(first->gain(), 0.5);
+        QCOMPARE(notifications.size(), 3);
+        notifications.append("group");
+    });
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        first->setName("A");
+        second->setName("B");
+        first->setGain(0.5);
+        QCOMPARE(notifications.size(), 0);
+        transaction->applyBatch();
+    });
+    QCOMPARE(notifications.last(), QString("group"));
+    tracks->disconnect(&listener);
+    QSignalSpy updates(tracks, &TrackList::itemsUpdated);
+    context.document.engine()->undo();
+    QCOMPARE(updates.size(), 1);
+    QCOMPARE(updates.first().first().value<QList<Track *>>().size(), 2);
+    context.document.engine()->redo();
+    QCOMPARE(updates.size(), 2);
+}
+
+void OrmSignalsTest::membershipGroupsIdentifyMoveCounterparts() {
+    OrmTestContext context;
+    SingingClip *first = nullptr, *second = nullptr, *destination = nullptr;
+    Note *a = nullptr, *b = nullptr, *c = nullptr;
+    Parameter *parameter = nullptr;
+    Sources *sourceA = nullptr, *sourceB = nullptr;
+    Singer *singer = nullptr;
+    context.withTransaction([&] {
+        first = context.model.createSingingClip();
+        second = context.model.createSingingClip();
+        destination = context.model.createSingingClip();
+        a = context.model.createNote();
+        b = context.model.createNote();
+        c = context.model.createNote();
+        a->setPosition(0);
+        b->setPosition(100);
+        c->setPosition(200);
+        QVERIFY(first->notes()->insertItem(a));
+        QVERIFY(second->notes()->insertItem(b));
+        parameter = context.model.createParameter();
+        QVERIFY(first->parameters()->insertItem("pitch", parameter));
+        sourceA = context.model.createSources();
+        sourceB = context.model.createSources();
+        singer = context.model.createSingleSinger();
+        QVERIFY(sourceA->singers()->insertItem(0, singer));
+    });
+    QSignalSpy inserted(destination->notes(), &NoteSequence::itemsInserted);
+    QSignalSpy removed(first->notes(), &NoteSequence::itemsRemoved);
+    QSignalSpy mapInserted(destination->parameters(), &ParameterMap::itemsInserted);
+    QSignalSpy mapRemoved(first->parameters(), &ParameterMap::itemsRemoved);
+    QSignalSpy singerInserted(sourceB->singers(), &SingerList::itemsInserted);
+    QSignalSpy singerRemoved(sourceA->singers(), &SingerList::itemsRemoved);
+    context.withTransaction([&] {
+        auto *transaction = context.document.transaction();
+        transaction->beginBatch();
+        QVERIFY(first->notes()->moveItem(a, destination->notes()));
+        QVERIFY(second->notes()->moveItem(b, destination->notes()));
+        QVERIFY(destination->notes()->insertItem(c));
+        QVERIFY(first->parameters()->moveItem("pitch", destination->parameters(), "energy"));
+        QVERIFY(sourceA->singers()->moveItem(0, sourceB->singers(), 0));
+        transaction->applyBatch();
+    });
+    QCOMPARE(inserted.size(), 1);
+    QCOMPARE(inserted.first().at(0).value<QList<Note *>>(), (QList<Note *>{a, b, c}));
+    QCOMPARE(inserted.first().at(1).value<QList<NoteSequence *>>(),
+             (QList<NoteSequence *>{first->notes(), second->notes(), nullptr}));
+    QCOMPARE(removed.size(), 1);
+    QCOMPARE(removed.first().at(1).value<QList<NoteSequence *>>(),
+             (QList<NoteSequence *>{destination->notes()}));
+    QCOMPARE(mapInserted.size(), 1);
+    QCOMPARE(mapInserted.first().at(0).toStringList(), QStringList{"energy"});
+    QCOMPARE(mapInserted.first().at(1).value<QList<Parameter *>>(), (QList<Parameter *>{parameter}));
+    QCOMPARE(mapInserted.first().at(2).value<QList<ParameterMap *>>(), (QList<ParameterMap *>{first->parameters()}));
+    QCOMPARE(mapRemoved.size(), 1);
+    QCOMPARE(mapRemoved.first().at(0).toStringList(), QStringList{"pitch"});
+    QCOMPARE(mapRemoved.first().at(2).value<QList<ParameterMap *>>(), (QList<ParameterMap *>{destination->parameters()}));
+    QCOMPARE(singerInserted.size(), 1);
+    QCOMPARE(singerInserted.first().at(0).toInt(), 0);
+    QCOMPARE(singerInserted.first().at(1).value<QList<Singer *>>(), (QList<Singer *>{singer}));
+    QCOMPARE(singerInserted.first().at(2).value<QList<SingerList *>>(), (QList<SingerList *>{sourceA->singers()}));
+    QCOMPARE(singerRemoved.size(), 1);
+    QCOMPARE(singerRemoved.first().at(2).value<QList<SingerList *>>(), (QList<SingerList *>{sourceB->singers()}));
 }
 
 QTEST_GUILESS_MAIN(OrmSignalsTest)

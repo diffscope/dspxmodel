@@ -144,7 +144,7 @@ namespace dspx {
                 .table = Schema::noteTable(),
                 .membershipColumns = {Schema::noteParent().column()},
                 .orderColumns = {Schema::notePositionColumn(), Schema::noteLengthColumn(), Schema::noteKeyNumberColumn()},
-                .moveSemantics = MoveSemantics::BetweenOwners,
+                .linkColumns = {Schema::notePreviousItemColumn(), Schema::noteNextItemColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) { return model.ensure<Note>(snapshot); },
                 .find = [](ModelPrivate &model, Handle handle) { return model.find<Note>(handle); },
                 .removeObject = [](ModelPrivate &model, Handle handle) {
@@ -158,23 +158,9 @@ namespace dspx {
                 .ownerForSnapshot = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) {
                     return noteOwnerFromValue(model, orm::snapshotValue(snapshot, Schema::noteParent().column()));
                 },
-                .ownerForChange = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change, bool oldValue) {
-                    if (change.column == Schema::noteParent().column()) {
-                        return noteOwnerFromValue(model, oldValue ? change.oldValue : change.newValue);
-                    }
-                    auto *note = model.find<Note>(orm::handleFromId(change.itemId));
-                    return note ? note->noteSequence() : nullptr;
-                },
                 .setOwner = [](Note *item, NoteSequence *owner, bool notify) { NotePrivate::get(item)->setSequence(owner, notify); },
                 .refreshOwner = [](NoteSequence *owner, bool notify) { NoteSequencePrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](NoteSequence *owner, Note *item, NoteSequence *movedFrom) { emit owner->itemAboutToInsert(item, movedFrom); },
-                .itemInserted = [](NoteSequence *owner, Note *item, NoteSequence *movedFrom) { emit owner->itemInserted(item, movedFrom); },
-                .itemAboutToRemove = [](NoteSequence *owner, Note *item, NoteSequence *movedTo) { emit owner->itemAboutToRemove(item, movedTo); },
-                .itemRemoved = [](NoteSequence *owner, Note *item, NoteSequence *movedTo) { emit owner->itemRemoved(item, movedTo); },
-                .itemsAboutToInsert = [](NoteSequence *owner, const QList<Note *> &items) { emit owner->itemsAboutToInsert(items); },
-                .itemsInserted = [](NoteSequence *owner, const QList<Note *> &items) { emit owner->itemsInserted(items); },
-                .itemsAboutToRemove = [](NoteSequence *owner, const QList<Note *> &items) { emit owner->itemsAboutToRemove(items); },
-                .itemsRemoved = [](NoteSequence *owner, const QList<Note *> &items) { emit owner->itemsRemoved(items); },
+                .ownerForObject = [](Note *item) { return item->noteSequence(); },
             });
             return binding;
         }
@@ -299,6 +285,9 @@ namespace dspx {
         }
         d->originalPronunciation = originalPronunciation;
         emit originalPronunciationChanged(originalPronunciation);
+        if (d->sequence) {
+            emit d->sequence->itemsUpdated({this});
+        }
     }
 
     QString Note::editedPronunciation() const {

@@ -106,6 +106,11 @@ namespace dspx {
         void itemInserted(KeySignature *item);
         void itemAboutToRemove(KeySignature *item);
         void itemRemoved(KeySignature *item);
+        void itemsAboutToInsert(const QList<KeySignature *> &items);
+        void itemsInserted(const QList<KeySignature *> &items);
+        void itemsAboutToRemove(const QList<KeySignature *> &items);
+        void itemsRemoved(const QList<KeySignature *> &items);
+        void itemsUpdated(const QList<KeySignature *> &items);
 
     private:
         ~KeySignatureSequence() override;

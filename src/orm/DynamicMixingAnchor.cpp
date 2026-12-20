@@ -76,7 +76,7 @@ namespace dspx {
                 .table = Schema::dynamicMixingAnchorTable(),
                 .membershipColumns = {Schema::dynamicMixingAnchorParent().column()},
                 .orderColumns = {Schema::dynamicMixingAnchorPositionColumn()},
-                .moveSemantics = MoveSemantics::BetweenOwners,
+                .linkColumns = {Schema::dynamicMixingAnchorPreviousItemColumn(), Schema::dynamicMixingAnchorNextItemColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) {
                     return model.ensure<DynamicMixingAnchor>(snapshot);
                 },
@@ -91,31 +91,13 @@ namespace dspx {
                 .ownerForSnapshot = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) {
                     return dynamicMixingAnchorOwnerFromValue(model, orm::snapshotValue(snapshot, Schema::dynamicMixingAnchorParent().column()));
                 },
-                .ownerForChange = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change, bool oldValue) {
-                    if (change.column == Schema::dynamicMixingAnchorParent().column()) {
-                        return dynamicMixingAnchorOwnerFromValue(model, oldValue ? change.oldValue : change.newValue);
-                    }
-                    auto *anchor = model.find<DynamicMixingAnchor>(orm::handleFromId(change.itemId));
-                    return anchor ? anchor->dynamicMixingAnchorSequence() : nullptr;
-                },
                 .setOwner = [](DynamicMixingAnchor *item, DynamicMixingAnchorSequence *owner, bool notify) {
                     DynamicMixingAnchorPrivate::get(item)->setSequence(owner, notify);
                 },
                 .refreshOwner = [](DynamicMixingAnchorSequence *owner, bool notify) {
                     DynamicMixingAnchorSequencePrivate::get(owner)->refresh(notify);
                 },
-                .itemAboutToInsert = [](DynamicMixingAnchorSequence *owner, DynamicMixingAnchor *item, DynamicMixingAnchorSequence *movedFrom) {
-                    emit owner->itemAboutToInsert(item, movedFrom);
-                },
-                .itemInserted = [](DynamicMixingAnchorSequence *owner, DynamicMixingAnchor *item, DynamicMixingAnchorSequence *movedFrom) {
-                    emit owner->itemInserted(item, movedFrom);
-                },
-                .itemAboutToRemove = [](DynamicMixingAnchorSequence *owner, DynamicMixingAnchor *item, DynamicMixingAnchorSequence *movedTo) {
-                    emit owner->itemAboutToRemove(item, movedTo);
-                },
-                .itemRemoved = [](DynamicMixingAnchorSequence *owner, DynamicMixingAnchor *item, DynamicMixingAnchorSequence *movedTo) {
-                    emit owner->itemRemoved(item, movedTo);
-                },
+                .ownerForObject = [](DynamicMixingAnchor *item) { return item->dynamicMixingAnchorSequence(); },
             });
             return binding;
         }
@@ -156,17 +138,7 @@ namespace dspx {
     }
 
     void DynamicMixingAnchor::setPosition(int position) {
-        auto *modelData = ModelPrivate::get(model());
-        if (modelData->deferMutation(this, &DynamicMixingAnchor::setPosition, position)) {
-            return;
-        }
-        const auto itemId = orm::idFromHandle(handle());
-        const auto snapshot = modelData->engine->read(itemId);
-        const auto currentPosition = static_cast<int>(orm::snapshotValue(snapshot, Schema::dynamicMixingAnchorPositionColumn()).asInt64());
-        if (currentPosition == position) {
-            return;
-        }
-        modelData->update(handle(), Schema::dynamicMixingAnchorPositionColumn(), dini::Value(static_cast<std::int64_t>(position)));
+        ModelPrivate::get(model())->updateIfChanged(handle(), Schema::dynamicMixingAnchorPositionColumn(), dini::Value(static_cast<std::int64_t>(position)));
     }
 
     QList<double> DynamicMixingAnchor::ratio() const {

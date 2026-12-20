@@ -55,7 +55,7 @@ namespace dspx {
                 .table = Schema::keySignatureTable(),
                 .membershipColumns = {Schema::keySignatureParent().column()},
                 .orderColumns = {Schema::keySignaturePositionColumn()},
-                .moveSemantics = MoveSemantics::None,
+                .linkColumns = {Schema::keySignaturePreviousItemColumn(), Schema::keySignatureNextItemColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) { return model.ensure<KeySignature>(snapshot); },
                 .find = [](ModelPrivate &model, Handle handle) { return model.find<KeySignature>(handle); },
                 .removeObject = [](ModelPrivate &model, Handle handle) { model.keySignatureObjects.remove(handle); },
@@ -64,18 +64,9 @@ namespace dspx {
                 .ownerForSnapshot = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) {
                     return model.isModelValue(orm::snapshotValue(snapshot, Schema::keySignatureParent().column())) ? model.keySignatures : nullptr;
                 },
-                .ownerForChange = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change, bool oldValue) {
-                    if (change.column == Schema::keySignatureParent().column()) {
-                        return model.isModelValue(oldValue ? change.oldValue : change.newValue) ? model.keySignatures : nullptr;
-                    }
-                    return model.keySignatures;
-                },
                 .setOwner = [](KeySignature *item, KeySignatureSequence *owner, bool notify) { KeySignaturePrivate::get(item)->setSequence(owner, notify); },
                 .refreshOwner = [](KeySignatureSequence *owner, bool notify) { KeySignatureSequencePrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](KeySignatureSequence *owner, KeySignature *item, KeySignatureSequence *) { emit owner->itemAboutToInsert(item); },
-                .itemInserted = [](KeySignatureSequence *owner, KeySignature *item, KeySignatureSequence *) { emit owner->itemInserted(item); },
-                .itemAboutToRemove = [](KeySignatureSequence *owner, KeySignature *item, KeySignatureSequence *) { emit owner->itemAboutToRemove(item); },
-                .itemRemoved = [](KeySignatureSequence *owner, KeySignature *item, KeySignatureSequence *) { emit owner->itemRemoved(item); },
+                .ownerForObject = [](KeySignature *item) { return item->keySignatureSequence(); },
             });
             return binding;
         }
@@ -116,17 +107,7 @@ namespace dspx {
     }
 
     void KeySignature::setPosition(int position) {
-        auto *modelData = ModelPrivate::get(model());
-        if (modelData->deferMutation(this, &KeySignature::setPosition, position)) {
-            return;
-        }
-        const auto itemId = orm::idFromHandle(handle());
-        const auto snapshot = modelData->engine->read(itemId);
-        const auto currentPosition = static_cast<int>(orm::snapshotValue(snapshot, Schema::keySignaturePositionColumn()).asInt64());
-        if (currentPosition == position) {
-            return;
-        }
-        modelData->update(handle(), Schema::keySignaturePositionColumn(), dini::Value(static_cast<std::int64_t>(position)));
+        ModelPrivate::get(model())->updateIfChanged(handle(), Schema::keySignaturePositionColumn(), dini::Value(static_cast<std::int64_t>(position)));
     }
 
     int KeySignature::mode() const {

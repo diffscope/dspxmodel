@@ -123,6 +123,11 @@ namespace dspx {
         void itemInserted(AnchorNode *item, AnchorNodeSequence *sequenceFromWhichMoved = nullptr);
         void itemAboutToRemove(AnchorNode *item, AnchorNodeSequence *sequenceToWhichMoved = nullptr);
         void itemRemoved(AnchorNode *item, AnchorNodeSequence *sequenceToWhichMoved = nullptr);
+        void itemsAboutToInsert(const QList<AnchorNode *> &items, const QList<AnchorNodeSequence *> &sequencesFromWhichMoved);
+        void itemsInserted(const QList<AnchorNode *> &items, const QList<AnchorNodeSequence *> &sequencesFromWhichMoved);
+        void itemsAboutToRemove(const QList<AnchorNode *> &items, const QList<AnchorNodeSequence *> &sequencesToWhichMoved);
+        void itemsRemoved(const QList<AnchorNode *> &items, const QList<AnchorNodeSequence *> &sequencesToWhichMoved);
+        void itemsUpdated(const QList<AnchorNode *> &items);
 
     private:
         ~AnchorNodeSequence() override;

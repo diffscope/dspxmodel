@@ -60,7 +60,7 @@ namespace dspx {
          * @brief Sets x.
          * @pre model()->document()->transaction() != nullptr && model()->document()->transaction()->state() == dini::TransactionState::Active.
          * @pre x >= 0.
-         * @pre If anchorNodeSequence() != nullptr, no other item in anchorNodeSequence() has x.
+         * @pre If anchorNodeSequence() != nullptr, no other item in anchorNodeSequence() has x after the applied group.
          * @post x() == x.
          */
         void setX(int x);

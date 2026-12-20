@@ -5,8 +5,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <optional>
+#include <set>
+#include <span>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -16,6 +19,7 @@
 #include <QList>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 
 #include <dini/change.h>
 #include <dini/query.h>
@@ -106,16 +110,32 @@ namespace dspx {
             static bool needsRefresh(QObject *owner) {
                 return !active || active->refreshed.insert(owner).second;
             }
+            static void registerListGroup(QObject *owner) {
+                if (active) active->listGroups.insert(owner);
+            }
+            static bool isListGroup(QObject *owner) {
+                return active && active->listGroups.contains(owner);
+            }
+            static int listRemovalIndex(QObject *owner, int originalIndex) {
+                if (!active || !owner) return originalIndex;
+                auto &removed = active->removedIndexes[owner];
+                const auto before = std::distance(removed.begin(), removed.lower_bound(originalIndex));
+                removed.insert(originalIndex);
+                return originalIndex - static_cast<int>(before);
+            }
         private:
             inline static thread_local GroupedRemovalScope *active = nullptr;
             GroupedRemovalScope *previous;
             std::unordered_set<QObject *> refreshed;
+            std::unordered_set<QObject *> listGroups;
+            std::unordered_map<QObject *, std::set<int>> removedIndexes;
         };
 
         dini::DocumentEngine *getModelEngine(ModelPrivate &model);
-        bool insertAnchorNodeFromOpenDSPX(AnchorNodeSequence *sequence, const opendspx::AnchorNode &source);
+        void insertAnchorNodesFromOpenDSPX(AnchorNodeSequence *sequence, std::span<const opendspx::AnchorNode> sources,
+                                           std::unordered_set<int> &insertedX);
         Note *createNoteFromOpenDSPX(Model *model, const opendspx::Note &source);
-        Phoneme *createPhonemeFromOpenDSPX(Model *model, const opendspx::Phoneme &source, Handle parentHandle);
+        void insertPhonemesFromOpenDSPX(Note *note, const std::vector<opendspx::Phoneme> &phonemes);
         const dini::ItemSnapshot *currentEventSnapshot(ModelPrivate &model, dini::ItemId itemId);
         Handle resolveRoleRelation(ModelPrivate &model,
                                    Handle &cachedRelation,
@@ -308,8 +328,11 @@ namespace dspx {
             std::function<void(ModelPrivate &, const dini::ColumnUpdatedChange &)> columnUpdated;
             std::function<void(ModelPrivate &, const std::vector<dini::ColumnUpdatedChange> &)> columnUpdates;
             std::function<void(ModelPrivate &, const dini::ComputedColumnUpdatedChange &)> computedColumnUpdated;
+            std::function<void(ModelPrivate &, const std::vector<const dini::ItemSnapshot *> &,
+                               std::vector<std::function<void()>> &)> prepareGroupedRemoval;
             std::function<void(ModelPrivate &, const dini::BinarySplicedChange &, const dini::ItemSnapshot *)> binarySpliced;
             std::function<void(ModelPrivate &, const dini::BinaryRotatedChange &, const dini::ItemSnapshot *)> binaryRotated;
+            std::function<void(ModelPrivate &, const std::vector<const dini::ItemSnapshot *> &)> groupedInsertions;
             std::function<void(ModelPrivate &, dini::ItemId, const dini::ItemSnapshot *)> restoreBinaryCache;
         };
 
@@ -322,16 +345,80 @@ namespace dspx {
             std::function<void(ModelPrivate &, const dini::ColumnUpdatedChange &)> columnUpdated;
             std::function<void(ModelPrivate &, const dini::ComputedColumnUpdatedChange &)> computedColumnUpdated;
             std::function<void(ModelPrivate &, const dini::ListRotatedChange &)> listRotated;
+            std::function<void(ModelPrivate &, const std::vector<dini::ColumnUpdatedChange> &)> columnUpdates;
+            std::function<void(ModelPrivate &, const std::vector<const dini::ItemSnapshot *> &,
+                               std::vector<std::function<void()>> &)> prepareGroupedRemoval;
         };
 
-        enum class MoveSemantics {
-            None,
-            BetweenOwners,
-        };
+        template <typename Owner, typename Signal, typename Item, typename Other, typename... Keys>
+        void emitMembership(Signal signal, Owner *owner, const Item &item, const Other &other, const Keys &...keys) {
+            if constexpr (std::is_invocable_v<Signal, Owner *, Keys..., Item, Other>) {
+                (owner->*signal)(keys..., item, other);
+            } else {
+                (owner->*signal)(keys..., item);
+            }
+        }
 
-        enum class PositionConflictPolicy {
-            AllowDuplicate,
-            DetachExistingAtSamePosition,
+        template <typename Object, typename Owner, typename Spec, typename IsMembershipOrLink>
+        void notifyUpdatedItems(const Spec &spec, ModelPrivate &model,
+                                const std::vector<dini::ColumnUpdatedChange> &changes,
+                                IsMembershipOrLink excluded) {
+            if constexpr (requires(Owner *owner, const QList<Object *> &items) { owner->itemsUpdated(items); }) {
+                std::map<Owner *, QList<Object *>> updated;
+                std::unordered_set<Object *> seen;
+                for (const auto &change : changes) {
+                    if (change.oldValue == change.newValue || excluded(change.column)) {
+                        continue;
+                    }
+                    if (auto *item = spec.find(model, handleFromId(change.itemId))) {
+                        if (auto *owner = spec.ownerForObject(item); owner && seen.insert(item).second) {
+                            updated[owner].append(item);
+                        }
+                    }
+                }
+                for (const auto &[owner, items] : updated) {
+                    ColumnNotificationScope::notify(owner, [items](Owner *target) { emit target->itemsUpdated(items); });
+                }
+            }
+        }
+
+        template <typename Object, typename Owner>
+        struct TableMembershipGroup {
+            static constexpr bool keyed = std::is_invocable_v<decltype(&Owner::itemInserted), Owner *, QString, Object *, Owner *>;
+            QList<Object *> items;
+            QList<Owner *> otherOwners;
+            QStringList keys;
+
+            void append(Object *item, Owner *other, const QString &key) {
+                items.append(item);
+                otherOwners.append(other);
+                if constexpr (keyed) {
+                    keys.append(key);
+                }
+            }
+
+            template <typename Signal>
+            void notify(Signal signal, Owner *owner) const {
+                if (items.isEmpty()) {
+                    return;
+                }
+                if constexpr (keyed) {
+                    emitMembership(signal, owner, items, otherOwners, keys);
+                } else {
+                    emitMembership(signal, owner, items, otherOwners);
+                }
+            }
+
+            template <typename Signal>
+            void notifyEach(Signal signal, Owner *owner) const {
+                for (qsizetype i = 0; i < items.size(); ++i) {
+                    if constexpr (keyed) {
+                        emitMembership(signal, owner, items.at(i), otherOwners.at(i), keys.at(i));
+                    } else {
+                        emitMembership(signal, owner, items.at(i), otherOwners.at(i));
+                    }
+                }
+            }
         };
 
         template <typename Object, typename Owner>
@@ -339,7 +426,7 @@ namespace dspx {
             dini::TableHandle table;
             std::vector<dini::ColumnHandle> membershipColumns;
             std::vector<dini::ColumnHandle> orderColumns;
-            MoveSemantics moveSemantics = MoveSemantics::None;
+            std::vector<dini::ColumnHandle> linkColumns;
 
             std::function<Object *(ModelPrivate &, const dini::ItemSnapshot &)> ensure;
             std::function<Object *(ModelPrivate &, Handle)> find;
@@ -348,18 +435,10 @@ namespace dspx {
             std::function<bool(Object *, const dini::ColumnHandle &, const dini::Value &, bool)> applyColumn;
 
             std::function<Owner *(ModelPrivate &, const dini::ItemSnapshot &)> ownerForSnapshot;
-            std::function<Owner *(ModelPrivate &, const dini::ColumnUpdatedChange &, bool)> ownerForChange;
+            std::function<QString(const dini::ItemSnapshot &)> keyForSnapshot;
             std::function<void(Object *, Owner *, bool)> setOwner;
             std::function<void(Owner *, bool)> refreshOwner;
-
-            std::function<void(Owner *, Object *, Owner *)> itemAboutToInsert;
-            std::function<void(Owner *, Object *, Owner *)> itemInserted;
-            std::function<void(Owner *, Object *, Owner *)> itemAboutToRemove;
-            std::function<void(Owner *, Object *, Owner *)> itemRemoved;
-            std::function<void(Owner *, const QList<Object *> &)> itemsAboutToInsert;
-            std::function<void(Owner *, const QList<Object *> &)> itemsInserted;
-            std::function<void(Owner *, const QList<Object *> &)> itemsAboutToRemove;
-            std::function<void(Owner *, const QList<Object *> &)> itemsRemoved;
+            std::function<Owner *(Object *)> ownerForObject;
         };
 
         template <typename T, typename Refresh>
@@ -374,43 +453,85 @@ namespace dspx {
 
         template <typename Object, typename Owner>
         TableBinding makeAssociatedTableBinding(AssociatedTableBindingSpec<Object, Owner> spec) {
-            auto containsColumn = [](const std::vector<dini::ColumnHandle> &columns, const dini::ColumnHandle &column) {
-                return std::find(columns.begin(), columns.end(), column) != columns.end();
+            using MembershipGroup = TableMembershipGroup<Object, Owner>;
+            struct Placement {
+                Owner *owner = nullptr;
+                QString key;
+                bool operator==(const Placement &) const = default;
             };
             struct UpdateGroup {
-                dini::ItemId itemId = 0;
+                dini::ItemId itemId;
                 dini::ItemSnapshot oldSnapshot;
                 dini::ItemSnapshot newSnapshot;
-                std::vector<dini::ColumnUpdatedChange> changes;
-                bool membership = false;
+                std::vector<dini::ColumnHandle> columns;
+                bool placement = false;
                 bool order = false;
             };
-            auto groupForChange = [](std::vector<UpdateGroup> &groups, dini::ItemId itemId) -> UpdateGroup * {
-                auto it = std::find_if(groups.begin(), groups.end(), [itemId](const auto &group) {
-                    return group.itemId == itemId;
-                });
-                return it == groups.end() ? nullptr : &*it;
+            struct OwnerChanges {
+                MembershipGroup inserted;
+                MembershipGroup removed;
             };
-            auto applyValue = [](dini::ItemSnapshot &snapshot, const dini::ColumnHandle &column, const dini::Value &value) {
-                for (auto &columnValue : snapshot.values) {
-                    if (columnValue.column == column) {
-                        columnValue.value = value;
+
+            const auto placement = [spec](ModelPrivate &model, const dini::ItemSnapshot &snapshot) {
+                return Placement {spec.ownerForSnapshot(model, snapshot), spec.keyForSnapshot ? spec.keyForSnapshot(snapshot) : QString()};
+            };
+            const auto containsColumn = [](const auto &columns, const auto &column) {
+                return std::find(columns.begin(), columns.end(), column) != columns.end();
+            };
+            const auto prepareInsertion = [spec](Object *item) {
+                for (const auto &column : spec.membershipColumns) {
+                    spec.applyColumn(item, column, dini::Value::null(), false);
+                }
+                for (const auto &column : spec.linkColumns) {
+                    spec.applyColumn(item, column, dini::Value::null(), false);
+                }
+            };
+            const auto setValue = [](dini::ItemSnapshot &snapshot, const dini::ColumnHandle &column, const dini::Value &value) {
+                for (auto &entry : snapshot.values) {
+                    if (entry.column == column) {
+                        entry.value = value;
                         return;
                     }
                 }
-                snapshot.values.push_back({
-                    .column = column,
-                    .value = value,
+                snapshot.values.push_back({.column = column, .value = value});
+            };
+            const auto aboutTo = [](Owner *owner, const OwnerChanges &changes, bool individual) {
+                changes.removed.notify(&Owner::itemsAboutToRemove, owner);
+                changes.inserted.notify(&Owner::itemsAboutToInsert, owner);
+                if (individual) {
+                    changes.removed.notifyEach(&Owner::itemAboutToRemove, owner);
+                    changes.inserted.notifyEach(&Owner::itemAboutToInsert, owner);
+                }
+            };
+            const auto completed = [](Owner *owner, const OwnerChanges &changes) {
+                ColumnNotificationScope::notify(owner, [changes](Owner *target) {
+                    changes.removed.notify(&Owner::itemsRemoved, target);
+                    changes.inserted.notify(&Owner::itemsInserted, target);
+                    changes.removed.notifyEach(&Owner::itemRemoved, target);
+                    changes.inserted.notifyEach(&Owner::itemInserted, target);
                 });
             };
-            auto hasChangeForColumn = [](const UpdateGroup &group, const dini::ColumnHandle &column) {
-                return std::find_if(group.changes.begin(), group.changes.end(), [&column](const auto &change) {
-                    return change.column == column;
-                }) != group.changes.end();
+            const auto addMembership = [](std::map<Owner *, OwnerChanges> &owners, Object *item,
+                                          const Placement &oldPlacement, const Placement &newPlacement) {
+                if (oldPlacement == newPlacement) {
+                    return;
+                }
+                if (oldPlacement.owner) {
+                    owners[oldPlacement.owner].removed.append(item, newPlacement.owner, oldPlacement.key);
+                }
+                if (newPlacement.owner) {
+                    owners[newPlacement.owner].inserted.append(item, oldPlacement.owner, newPlacement.key);
+                }
             };
-            auto processColumnUpdates = [spec, containsColumn, groupForChange, applyValue, hasChangeForColumn](ModelPrivate &model, const std::vector<dini::ColumnUpdatedChange> &changes) {
-                if (ColumnNotificationScope::isActive() && spec.applyColumn &&
-                    std::none_of(changes.begin(), changes.end(), [&](const auto &change) {
+
+            const auto process = [spec, placement, containsColumn, setValue, aboutTo, completed, addMembership](
+                                     ModelPrivate &model, const std::vector<dini::ColumnUpdatedChange> &changes) {
+                const auto notifyUpdates = [&] {
+                    notifyUpdatedItems<Object, Owner>(spec, model, changes, [&](const dini::ColumnHandle &column) {
+                        return containsColumn(spec.membershipColumns, column) || containsColumn(spec.linkColumns, column);
+                    });
+                };
+                if (std::none_of(changes.begin(), changes.end(), [&](const auto &change) {
                         return containsColumn(spec.membershipColumns, change.column) || containsColumn(spec.orderColumns, change.column);
                     })) {
                     for (const auto &change : changes) {
@@ -418,460 +539,173 @@ namespace dspx {
                             spec.applyColumn(item, change.column, change.newValue, true);
                         }
                     }
-                    return;
-                }
-                if (changes.size() == 1 &&
-                    !containsColumn(spec.membershipColumns, changes.front().column) &&
-                    !containsColumn(spec.orderColumns, changes.front().column) &&
-                    spec.applyColumn) {
-                    const auto &change = changes.front();
-                    if (auto *item = spec.find(model, handleFromId(change.itemId))) {
-                        spec.applyColumn(item, change.column, change.newValue, true);
-                    }
+                    notifyUpdates();
                     return;
                 }
 
                 std::vector<UpdateGroup> groups;
-                std::unordered_map<dini::ItemId, std::size_t> groupIndexById;
-                const bool useGroupIndex = changes.size() > 8;
-                if (useGroupIndex) {
-                    groupIndexById.reserve(changes.size());
-                }
+                std::unordered_map<dini::ItemId, std::size_t> indexes;
                 for (const auto &change : changes) {
-                    const bool membership = containsColumn(spec.membershipColumns, change.column);
-                    const bool order = containsColumn(spec.orderColumns, change.column);
-                    UpdateGroup *group = nullptr;
-                    if (useGroupIndex) {
-                        const auto it = groupIndexById.find(change.itemId);
-                        if (it != groupIndexById.end()) {
-                            group = &groups[it->second];
-                        }
-                    } else {
-                        group = groupForChange(groups, change.itemId);
-                    }
-                    if (!group) {
-                        const auto *eventSnapshot = currentEventSnapshot(model, change.itemId);
-                        if (!eventSnapshot && !getModelEngine(model)->contains(change.itemId)) {
+                    auto it = indexes.find(change.itemId);
+                    if (it == indexes.end()) {
+                        const auto *snapshot = currentEventSnapshot(model, change.itemId);
+                        if (!snapshot && !getModelEngine(model)->contains(change.itemId)) {
                             continue;
                         }
-                        auto snapshot = eventSnapshot ? *eventSnapshot : getModelEngine(model)->read(change.itemId);
-                        groups.push_back({
-                            .itemId = change.itemId,
-                            .oldSnapshot = snapshot,
-                            .newSnapshot = std::move(snapshot),
-                        });
-                        group = &groups.back();
-                        if (useGroupIndex) {
-                            groupIndexById.emplace(change.itemId, groups.size() - 1);
-                        }
+                        auto finalSnapshot = snapshot ? *snapshot : getModelEngine(model)->read(change.itemId);
+                        it = indexes.emplace(change.itemId, groups.size()).first;
+                        groups.push_back({change.itemId, finalSnapshot, std::move(finalSnapshot)});
                     }
-                    if (!hasChangeForColumn(*group, change.column)) {
-                        applyValue(group->oldSnapshot, change.column, change.oldValue);
+                    auto &group = groups[it->second];
+                    if (!containsColumn(group.columns, change.column)) {
+                        group.columns.push_back(change.column);
+                        setValue(group.oldSnapshot, change.column, change.oldValue);
                     }
-                    applyValue(group->newSnapshot, change.column, change.newValue);
-                    group->changes.push_back(change);
-                    group->membership = group->membership || membership;
-                    group->order = group->order || order;
+                    setValue(group.newSnapshot, change.column, change.newValue);
+                    group.placement |= containsColumn(spec.membershipColumns, change.column);
+                    group.order |= containsColumn(spec.orderColumns, change.column);
                 }
 
-                if (ColumnNotificationScope::isActive() && spec.itemsInserted && spec.itemsRemoved &&
-                    std::any_of(groups.begin(), groups.end(), [](const auto &group) { return group.membership; })) {
-                    struct MembershipChange {
-                        Object *item;
-                        Owner *oldOwner;
-                        Owner *newOwner;
-                    };
-                    struct OwnerChange {
-                        QList<Object *> inserted;
-                        QList<Object *> removed;
-                    };
-                    std::vector<MembershipChange> membership;
-                    std::map<Owner *, OwnerChange> owners;
-                    for (const auto &group : groups) {
-                        auto *item = spec.find(model, handleFromId(group.itemId));
-                        auto *oldOwner = spec.ownerForSnapshot(model, group.oldSnapshot);
-                        auto *newOwner = spec.ownerForSnapshot(model, group.newSnapshot);
-                        if (group.membership || group.order) {
-                            if (oldOwner) owners.try_emplace(oldOwner);
-                            if (newOwner) owners.try_emplace(newOwner);
+                const auto processGroups = [&](std::span<const UpdateGroup> updates, bool coalesced) {
+                    std::map<Owner *, OwnerChanges> owners;
+                    std::vector<Owner *> ownerOrder;
+                    const auto addOwner = [&](Owner *owner) {
+                        if (owner && owners.try_emplace(owner).second) {
+                            ownerOrder.push_back(owner);
                         }
-                        if (!item || !group.membership || oldOwner == newOwner) continue;
-                        membership.push_back({item, oldOwner, newOwner});
-                        if (oldOwner) owners[oldOwner].removed.append(item);
-                        if (newOwner) owners[newOwner].inserted.append(item);
+                    };
+                    for (const auto &group : updates) {
+                        if (!group.placement && !group.order) {
+                            continue;
+                        }
+                        const auto oldPlacement = placement(model, group.oldSnapshot);
+                        const auto newPlacement = placement(model, group.newSnapshot);
+                        addOwner(oldPlacement.owner);
+                        addOwner(newPlacement.owner);
+                        if (auto *item = spec.find(model, handleFromId(group.itemId)); item && group.placement) {
+                            addMembership(owners, item, oldPlacement, newPlacement);
+                        }
                     }
-                    for (const auto &[owner, changes] : owners) {
-                        if (!changes.removed.isEmpty() && spec.itemsAboutToRemove) spec.itemsAboutToRemove(owner, changes.removed);
-                        if (!changes.inserted.isEmpty() && spec.itemsAboutToInsert) spec.itemsAboutToInsert(owner, changes.inserted);
+                    for (auto *owner : ownerOrder) {
+                        aboutTo(owner, owners.at(owner), !coalesced);
                     }
-                    for (const auto &group : groups) {
+                    for (const auto &group : updates) {
                         if (auto *item = spec.find(model, handleFromId(group.itemId))) {
                             spec.sync(item, group.newSnapshot, true);
                         }
                     }
-                    for (const auto &[owner, changes] : owners) {
+                    for (auto *owner : ownerOrder) {
                         spec.refreshOwner(owner, true);
-                        if (!changes.removed.isEmpty()) {
-                            ColumnNotificationScope::notify(owner, [callback = spec.itemsRemoved, items = changes.removed](Owner *target) {
-                                callback(target, items);
-                            });
-                        }
-                        if (!changes.inserted.isEmpty()) {
-                            ColumnNotificationScope::notify(owner, [callback = spec.itemsInserted, items = changes.inserted](Owner *target) {
-                                callback(target, items);
-                            });
-                        }
                     }
-                    // Keep per-item completion notifications for consumers that
-                    // maintain individual bindings. About-to notifications use
-                    // the bulk boundary in coalesced membership groups.
-                    for (const auto &change : membership) {
-                        if (change.oldOwner && spec.itemRemoved) {
-                            ColumnNotificationScope::notify(change.oldOwner,
-                                [callback = spec.itemRemoved, item = QPointer<Object>(change.item), owner = QPointer<Owner>(change.newOwner)](Owner *target) {
-                                    if (item) callback(target, item.data(), owner.data());
-                                });
-                        }
-                        if (change.newOwner && spec.itemInserted) {
-                            ColumnNotificationScope::notify(change.newOwner,
-                                [callback = spec.itemInserted, item = QPointer<Object>(change.item), owner = QPointer<Owner>(change.oldOwner)](Owner *target) {
-                                    if (item) callback(target, item.data(), owner.data());
-                                });
-                        }
-                    }
-                    return;
-                }
-
-                // Membership notifications observe the updated sequence immediately.
-                // Order-only groups can share one refresh per owner.
-                const bool coalesceRefresh = groups.size() > 1 &&
-                    std::none_of(groups.begin(), groups.end(), [](const auto &group) { return group.membership; });
-                std::vector<Owner *> ownersToRefresh;
-                const auto refresh = [&](Owner *oldOwner, Owner *newOwner) {
-                    if (!coalesceRefresh) {
-                        refreshUniqueOwner(oldOwner, newOwner, spec.refreshOwner, true);
-                        return;
-                    }
-                    for (auto *owner : {oldOwner, newOwner}) {
-                        if (owner && std::find(ownersToRefresh.begin(), ownersToRefresh.end(), owner) ==
-                                         ownersToRefresh.end()) {
-                            ownersToRefresh.push_back(owner);
-                        }
+                    for (auto *owner : ownerOrder) {
+                        completed(owner, owners.at(owner));
                     }
                 };
-                for (const auto &group : groups) {
-                    auto *item = spec.find(model, handleFromId(group.itemId));
-                    auto *oldOwner = spec.ownerForSnapshot ? spec.ownerForSnapshot(model, group.oldSnapshot) : nullptr;
-                    auto *newOwner = spec.ownerForSnapshot ? spec.ownerForSnapshot(model, group.newSnapshot) : nullptr;
-
-                    if (!item) {
-                        if ((group.membership || group.order) && spec.refreshOwner) {
-                            refresh(oldOwner, newOwner);
-                        }
-                        continue;
-                    }
-
-                    if (group.membership) {
-                        if (oldOwner && oldOwner != newOwner && spec.itemsAboutToRemove) spec.itemsAboutToRemove(oldOwner, {item});
-                        if (newOwner && oldOwner != newOwner && spec.itemsAboutToInsert) spec.itemsAboutToInsert(newOwner, {item});
-                        if (oldOwner && !newOwner && spec.itemAboutToRemove) {
-                            spec.itemAboutToRemove(oldOwner, item, nullptr);
-                        } else if (!oldOwner && newOwner && spec.itemAboutToInsert) {
-                            spec.itemAboutToInsert(newOwner, item, nullptr);
-                        } else if (oldOwner && newOwner && oldOwner != newOwner && spec.moveSemantics == MoveSemantics::BetweenOwners) {
-                            if (spec.itemAboutToRemove) {
-                                spec.itemAboutToRemove(oldOwner, item, newOwner);
-                            }
-                            if (spec.itemAboutToInsert) {
-                                spec.itemAboutToInsert(newOwner, item, oldOwner);
-                            }
-                        }
-                    }
-
-                    spec.sync(item, group.newSnapshot, true);
-
-                    if ((group.membership || group.order) && spec.refreshOwner) {
-                        refresh(oldOwner, newOwner);
-                    }
-
-                    if (group.membership) {
-                        if (oldOwner && !newOwner && spec.itemRemoved) {
-                            spec.itemRemoved(oldOwner, item, nullptr);
-                        } else if (!oldOwner && newOwner && spec.itemInserted) {
-                            spec.itemInserted(newOwner, item, nullptr);
-                        } else if (oldOwner && newOwner && oldOwner != newOwner && spec.moveSemantics == MoveSemantics::BetweenOwners) {
-                            if (spec.itemRemoved) {
-                                spec.itemRemoved(oldOwner, item, newOwner);
-                            }
-                            if (spec.itemInserted) {
-                                spec.itemInserted(newOwner, item, oldOwner);
-                            }
-                        }
-                        if (oldOwner && oldOwner != newOwner && spec.itemsRemoved) spec.itemsRemoved(oldOwner, {item});
-                        if (newOwner && oldOwner != newOwner && spec.itemsInserted) spec.itemsInserted(newOwner, {item});
+                const bool coalesced = ColumnNotificationScope::isActive();
+                if (coalesced || std::none_of(groups.begin(), groups.end(), [](const auto &group) { return group.placement; })) {
+                    processGroups(groups, coalesced);
+                } else {
+                    for (const auto &group : groups) {
+                        processGroups(std::span(&group, 1), false);
                     }
                 }
-                for (auto *owner : ownersToRefresh) {
-                    spec.refreshOwner(owner, true);
-                }
+                notifyUpdates();
             };
+
             return TableBinding {
                 .table = spec.table,
-                .itemInserted = [spec](ModelPrivate &model, const dini::ItemInsertedChange &change) {
+                .itemInserted = [spec, placement, prepareInsertion, aboutTo, completed](ModelPrivate &model, const dini::ItemInsertedChange &change) {
                     auto *item = spec.ensure(model, change.item);
-                    auto *owner = item ? spec.ownerForSnapshot(model, change.item) : nullptr;
-                    if (!item || !owner) {
+                    const auto destination = placement(model, change.item);
+                    if (!item || !destination.owner) {
                         return;
                     }
-                    if (spec.itemAboutToInsert) {
-                        spec.itemAboutToInsert(owner, item, nullptr);
-                    }
-                    if (spec.itemsAboutToInsert) spec.itemsAboutToInsert(owner, {item});
+                    prepareInsertion(item);
+                    OwnerChanges changes;
+                    changes.inserted.append(item, nullptr, destination.key);
+                    aboutTo(destination.owner, changes, true);
                     spec.sync(item, change.item, true);
-                    if (spec.refreshOwner) {
-                        spec.refreshOwner(owner, true);
-                    }
-                    if (spec.itemInserted) {
-                        spec.itemInserted(owner, item, nullptr);
-                    }
-                    if (spec.itemsInserted) spec.itemsInserted(owner, {item});
+                    spec.refreshOwner(destination.owner, true);
+                    completed(destination.owner, changes);
                 },
-                .itemRemoved = [spec](ModelPrivate &model, const dini::ItemSnapshot &snapshot, bool) {
+                .itemRemoved = [spec, placement, aboutTo, completed](ModelPrivate &model, const dini::ItemSnapshot &snapshot, bool) {
                     auto *item = spec.ensure(model, snapshot);
                     if (!item) {
                         return;
                     }
-                    auto *owner = spec.ownerForSnapshot(model, snapshot);
-                    if (owner && spec.itemAboutToRemove) {
-                        spec.itemAboutToRemove(owner, item, nullptr);
+                    const auto source = placement(model, snapshot);
+                    const bool grouped = GroupedRemovalScope::isActive();
+                    OwnerChanges changes;
+                    changes.removed.append(item, nullptr, source.key);
+                    if (source.owner) {
+                        if (grouped) {
+                            changes.removed.notifyEach(&Owner::itemAboutToRemove, source.owner);
+                        } else {
+                            aboutTo(source.owner, changes, true);
+                        }
                     }
-                    if (owner && spec.itemsAboutToRemove && !GroupedRemovalScope::isActive()) spec.itemsAboutToRemove(owner, {item});
-                    if (spec.setOwner) {
-                        spec.setOwner(item, nullptr, true);
+                    spec.setOwner(item, nullptr, true);
+                    spec.removeObject(model, handleFromId(snapshot.id));
+                    if (source.owner && GroupedRemovalScope::needsRefresh(source.owner)) {
+                        spec.refreshOwner(source.owner, true);
                     }
-                    if (spec.removeObject) {
-                        spec.removeObject(model, handleFromId(snapshot.id));
+                    if (source.owner) {
+                        if (grouped) {
+                            changes.removed.notifyEach(&Owner::itemRemoved, source.owner);
+                        } else {
+                            completed(source.owner, changes);
+                        }
                     }
-                    if (owner && spec.refreshOwner && (!spec.itemsRemoved || GroupedRemovalScope::needsRefresh(owner))) {
-                        spec.refreshOwner(owner, true);
-                    }
-                    if (owner && spec.itemRemoved) {
-                        spec.itemRemoved(owner, item, nullptr);
-                    }
-                    if (owner && spec.itemsRemoved && !GroupedRemovalScope::isActive()) spec.itemsRemoved(owner, {item});
                     item->deleteLater();
                 },
-                .columnUpdated = [processColumnUpdates](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
-                    processColumnUpdates(model, {change});
+                .columnUpdated = [process](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
+                    process(model, {change});
                 },
-                .columnUpdates = [processColumnUpdates](ModelPrivate &model, const std::vector<dini::ColumnUpdatedChange> &changes) {
-                    processColumnUpdates(model, changes);
+                .columnUpdates = process,
+                .computedColumnUpdated = [process](ModelPrivate &model, const dini::ComputedColumnUpdatedChange &change) {
+                    process(model, {{.itemId = change.itemId, .column = change.column, .oldValue = change.oldValue, .newValue = change.newValue}});
                 },
-                .computedColumnUpdated = [spec](ModelPrivate &model, const dini::ComputedColumnUpdatedChange &change) {
-                    if (auto *item = spec.find(model, handleFromId(change.itemId))) {
-                        spec.applyColumn(item, change.column, change.newValue, true);
-                    }
-                },
-            };
-        }
-
-        template <typename Object, typename Owner>
-        struct KeyedAssociatedTableBindingSpec {
-            dini::TableHandle table;
-            dini::ColumnHandle associationColumn;
-            dini::ColumnHandle keyColumn;
-
-            std::function<Object *(ModelPrivate &, const dini::ItemSnapshot &)> ensure;
-            std::function<Object *(ModelPrivate &, Handle)> find;
-            std::function<void(ModelPrivate &, Handle)> removeObject;
-            std::function<void(Object *, const dini::ItemSnapshot &, bool)> sync;
-            std::function<bool(Object *, const dini::ColumnHandle &, const dini::Value &, bool)> applyColumn;
-
-            std::function<Owner *(ModelPrivate &, const dini::ItemSnapshot &)> ownerForSnapshot;
-            std::function<QString(const dini::ItemSnapshot &)> keyForSnapshot;
-            std::function<void(Object *, Owner *, QString, bool)> setPlacement;
-            std::function<void(Owner *, bool)> refreshOwner;
-
-            std::function<void(Owner *, const QString &, Object *, Owner *)> itemAboutToInsert;
-            std::function<void(Owner *, const QString &, Object *, Owner *)> itemInserted;
-            std::function<void(Owner *, const QString &, Object *, Owner *)> itemAboutToRemove;
-            std::function<void(Owner *, const QString &, Object *, Owner *)> itemRemoved;
-        };
-
-        template <typename Object, typename Owner>
-        TableBinding makeKeyedAssociatedTableBinding(KeyedAssociatedTableBindingSpec<Object, Owner> spec) {
-            struct UpdateGroup {
-                dini::ItemId itemId = 0;
-                dini::ItemSnapshot oldSnapshot;
-                dini::ItemSnapshot newSnapshot;
-                std::vector<dini::ColumnUpdatedChange> changes;
-                bool placement = false;
-            };
-            auto groupForChange = [](std::vector<UpdateGroup> &groups, dini::ItemId itemId) -> UpdateGroup * {
-                auto it = std::find_if(groups.begin(), groups.end(), [itemId](const auto &group) {
-                    return group.itemId == itemId;
-                });
-                return it == groups.end() ? nullptr : &*it;
-            };
-            auto applyValue = [](dini::ItemSnapshot &snapshot, const dini::ColumnHandle &column, const dini::Value &value) {
-                for (auto &columnValue : snapshot.values) {
-                    if (columnValue.column == column) {
-                        columnValue.value = value;
-                        return;
-                    }
-                }
-                snapshot.values.push_back({
-                    .column = column,
-                    .value = value,
-                });
-            };
-            auto hasChangeForColumn = [](const UpdateGroup &group, const dini::ColumnHandle &column) {
-                return std::find_if(group.changes.begin(), group.changes.end(), [&column](const auto &change) {
-                    return change.column == column;
-                }) != group.changes.end();
-            };
-            auto emitAboutToMove = [spec](Owner *oldOwner,
-                                          const QString &oldKey,
-                                          Owner *newOwner,
-                                          const QString &newKey,
-                                          Object *item) {
-                const bool placementChanged = oldOwner != newOwner || oldKey != newKey;
-                if (!placementChanged) {
-                    return;
-                }
-                if (oldOwner && spec.itemAboutToRemove) {
-                    spec.itemAboutToRemove(oldOwner, oldKey, item, newOwner);
-                }
-                if (newOwner && spec.itemAboutToInsert) {
-                    spec.itemAboutToInsert(newOwner, newKey, item, oldOwner);
-                }
-            };
-            auto emitMoved = [spec](Owner *oldOwner,
-                                    const QString &oldKey,
-                                    Owner *newOwner,
-                                    const QString &newKey,
-                                    Object *item) {
-                const bool placementChanged = oldOwner != newOwner || oldKey != newKey;
-                if (!placementChanged) {
-                    return;
-                }
-                if (oldOwner && spec.itemRemoved) {
-                    spec.itemRemoved(oldOwner, oldKey, item, newOwner);
-                }
-                if (newOwner && spec.itemInserted) {
-                    spec.itemInserted(newOwner, newKey, item, oldOwner);
-                }
-            };
-            auto processColumnUpdates = [spec, groupForChange, applyValue, hasChangeForColumn, emitAboutToMove, emitMoved](
-                                            ModelPrivate &model,
-                                            const std::vector<dini::ColumnUpdatedChange> &changes) {
-                std::vector<UpdateGroup> groups;
-                for (const auto &change : changes) {
-                    auto *group = groupForChange(groups, change.itemId);
-                    if (!group) {
-                        const auto *eventSnapshot = currentEventSnapshot(model, change.itemId);
-                        if (!eventSnapshot && !getModelEngine(model)->contains(change.itemId)) {
-                            continue;
+                .prepareGroupedRemoval = [spec, aboutTo](ModelPrivate &model, const std::vector<const dini::ItemSnapshot *> &snapshots,
+                                                                   std::vector<std::function<void()>> &completion) {
+                    std::map<Owner *, OwnerChanges> owners;
+                    for (const auto *snapshot : snapshots) {
+                        if (auto *item = spec.find(model, handleFromId(snapshot->id))) {
+                            if (auto *owner = spec.ownerForObject(item)) {
+                                owners[owner].removed.append(item, nullptr, spec.keyForSnapshot ? spec.keyForSnapshot(*snapshot) : QString());
+                            }
                         }
-                        auto snapshot = eventSnapshot ? *eventSnapshot : getModelEngine(model)->read(change.itemId);
-                        groups.push_back({
-                            .itemId = change.itemId,
-                            .oldSnapshot = snapshot,
-                            .newSnapshot = std::move(snapshot),
+                    }
+                    for (const auto &[owner, changes] : owners) {
+                        aboutTo(owner, changes, false);
+                        completion.emplace_back([owner = QPointer<Owner>(owner), changes] {
+                            if (owner) {
+                                changes.removed.notify(&Owner::itemsRemoved, owner.data());
+                            }
                         });
-                        group = &groups.back();
                     }
-                    if (!hasChangeForColumn(*group, change.column)) {
-                        applyValue(group->oldSnapshot, change.column, change.oldValue);
-                    }
-                    applyValue(group->newSnapshot, change.column, change.newValue);
-                    group->changes.push_back(change);
-                    group->placement = group->placement || change.column == spec.associationColumn || change.column == spec.keyColumn;
-                }
-
-                for (const auto &group : groups) {
-                    auto *item = spec.find(model, handleFromId(group.itemId));
-                    auto *oldOwner = spec.ownerForSnapshot ? spec.ownerForSnapshot(model, group.oldSnapshot) : nullptr;
-                    auto *newOwner = spec.ownerForSnapshot ? spec.ownerForSnapshot(model, group.newSnapshot) : nullptr;
-                    const auto oldKey = spec.keyForSnapshot ? spec.keyForSnapshot(group.oldSnapshot) : QString();
-                    const auto newKey = spec.keyForSnapshot ? spec.keyForSnapshot(group.newSnapshot) : QString();
-
-                    if (!item) {
-                        if (group.placement && spec.refreshOwner) {
-                            refreshUniqueOwner(oldOwner, newOwner, spec.refreshOwner, true);
+                },
+                .groupedInsertions = [spec, placement, prepareInsertion, aboutTo, completed](ModelPrivate &model, const std::vector<const dini::ItemSnapshot *> &snapshots) {
+                    std::map<Owner *, OwnerChanges> owners;
+                    std::vector<std::pair<Object *, const dini::ItemSnapshot *>> attached;
+                    for (const auto *snapshot : snapshots) {
+                        if (auto *item = spec.ensure(model, *snapshot)) {
+                            const auto destination = placement(model, *snapshot);
+                            if (destination.owner) {
+                                prepareInsertion(item);
+                                owners[destination.owner].inserted.append(item, nullptr, destination.key);
+                                attached.emplace_back(item, snapshot);
+                            }
                         }
-                        continue;
                     }
-
-                    if (group.placement) {
-                        emitAboutToMove(oldOwner, oldKey, newOwner, newKey, item);
+                    for (const auto &[owner, changes] : owners) {
+                        aboutTo(owner, changes, false);
                     }
-
-                    spec.sync(item, group.newSnapshot, true);
-
-                    if (group.placement && spec.refreshOwner) {
-                        refreshUniqueOwner(oldOwner, newOwner, spec.refreshOwner, true);
+                    for (const auto &[item, snapshot] : attached) {
+                        spec.sync(item, *snapshot, true);
                     }
-
-                    if (group.placement) {
-                        emitMoved(oldOwner, oldKey, newOwner, newKey, item);
-                    }
-                }
-            };
-
-            return TableBinding {
-                .table = spec.table,
-                .itemInserted = [spec](ModelPrivate &model, const dini::ItemInsertedChange &change) {
-                    auto *item = spec.ensure(model, change.item);
-                    auto *owner = item ? spec.ownerForSnapshot(model, change.item) : nullptr;
-                    if (!item || !owner) {
-                        return;
-                    }
-                    const auto key = spec.keyForSnapshot(change.item);
-                    if (spec.itemAboutToInsert) {
-                        spec.itemAboutToInsert(owner, key, item, nullptr);
-                    }
-                    spec.sync(item, change.item, true);
-                    if (spec.refreshOwner) {
+                    for (const auto &[owner, changes] : owners) {
                         spec.refreshOwner(owner, true);
-                    }
-                    if (spec.itemInserted) {
-                        spec.itemInserted(owner, key, item, nullptr);
-                    }
-                },
-                .itemRemoved = [spec](ModelPrivate &model, const dini::ItemSnapshot &snapshot, bool) {
-                    auto *item = spec.ensure(model, snapshot);
-                    if (!item) {
-                        return;
-                    }
-                    auto *owner = spec.ownerForSnapshot(model, snapshot);
-                    const auto key = spec.keyForSnapshot(snapshot);
-                    if (owner && spec.itemAboutToRemove) {
-                        spec.itemAboutToRemove(owner, key, item, nullptr);
-                    }
-                    if (spec.setPlacement) {
-                        spec.setPlacement(item, nullptr, QString(), true);
-                    }
-                    if (spec.removeObject) {
-                        spec.removeObject(model, handleFromId(snapshot.id));
-                    }
-                    if (owner && spec.refreshOwner) {
-                        spec.refreshOwner(owner, true);
-                    }
-                    if (owner && spec.itemRemoved) {
-                        spec.itemRemoved(owner, key, item, nullptr);
-                    }
-                    item->deleteLater();
-                },
-                .columnUpdated = [processColumnUpdates](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
-                    processColumnUpdates(model, {change});
-                },
-                .columnUpdates = [processColumnUpdates](ModelPrivate &model, const std::vector<dini::ColumnUpdatedChange> &changes) {
-                    processColumnUpdates(model, changes);
-                },
-                .computedColumnUpdated = [spec](ModelPrivate &model, const dini::ComputedColumnUpdatedChange &change) {
-                    if (auto *item = spec.find(model, handleFromId(change.itemId))) {
-                        spec.applyColumn(item, change.column, change.newValue, true);
+                        completed(owner, changes);
                     }
                 },
             };
@@ -893,16 +727,61 @@ namespace dspx {
             std::function<void(Object *, Owner *, bool)> setOwner;
             std::function<void(Owner *, bool, bool)> refreshOwner;
 
-            std::function<void(Owner *, int, Object *, Owner *)> itemAboutToInsert;
-            std::function<void(Owner *, int, Object *, Owner *)> itemInserted;
-            std::function<void(Owner *, int, Object *, Owner *)> itemAboutToRemove;
-            std::function<void(Owner *, int, Object *, Owner *)> itemRemoved;
-            std::function<void(Owner *, int, int, int)> aboutToRotate;
-            std::function<void(Owner *, int, int, int)> rotated;
+            std::function<Owner *(Object *)> ownerForObject;
         };
 
         template <typename Object, typename Owner>
         ListBinding makeIndexedListBinding(IndexedListBindingSpec<Object, Owner> spec) {
+            const auto notifyUpdates = [spec](ModelPrivate &model, const std::vector<dini::ColumnUpdatedChange> &changes) {
+                notifyUpdatedItems<Object, Owner>(spec, model, changes, [&](const dini::ColumnHandle &column) {
+                    return column == spec.associationColumn;
+                });
+            };
+            const auto processColumnUpdate = [spec](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
+                auto *item = spec.find(model, handleFromId(change.itemId));
+                if (change.column != spec.associationColumn) {
+                    if (item) {
+                        spec.applyColumn(item, change.column, change.newValue, true);
+                    }
+                    return;
+                }
+
+                auto *oldOwner = spec.ownerForAssociationValue(model, change.oldValue);
+                auto *newOwner = spec.ownerForAssociationValue(model, change.newValue);
+                if (!item) {
+                    if (spec.refreshOwner) {
+                        refreshUniqueOwner(oldOwner, newOwner, [spec](Owner *owner, bool notify) {
+                            spec.refreshOwner(owner, notify, true);
+                        }, true);
+                    }
+                    return;
+                }
+
+                const int oldIndex = static_cast<int>(change.oldListIndex.value_or(0));
+                const int newIndex = static_cast<int>(change.associationOptions.targetIndex.value_or(0));
+                if (oldOwner) {
+                    emitMembership(&Owner::itemsAboutToRemove, oldOwner, QList<Object *>{item}, QList<Owner *>{newOwner}, oldIndex);
+                    emitMembership(&Owner::itemAboutToRemove, oldOwner, item, newOwner, oldIndex);
+                }
+                if (newOwner) {
+                    emitMembership(&Owner::itemsAboutToInsert, newOwner, QList<Object *>{item}, QList<Owner *>{oldOwner}, newIndex);
+                    emitMembership(&Owner::itemAboutToInsert, newOwner, item, oldOwner, newIndex);
+                }
+
+                spec.applyColumn(item, change.column, change.newValue, true);
+                refreshUniqueOwner(oldOwner, newOwner, [spec](Owner *owner, bool notify) {
+                    spec.refreshOwner(owner, notify, true);
+                }, true);
+
+                if (oldOwner) {
+                    emitMembership(&Owner::itemRemoved, oldOwner, item, newOwner, oldIndex);
+                    emitMembership(&Owner::itemsRemoved, oldOwner, QList<Object *>{item}, QList<Owner *>{newOwner}, oldIndex);
+                }
+                if (newOwner) {
+                    emitMembership(&Owner::itemInserted, newOwner, item, oldOwner, newIndex);
+                    emitMembership(&Owner::itemsInserted, newOwner, QList<Object *>{item}, QList<Owner *>{oldOwner}, newIndex);
+                }
+            };
             return ListBinding {
                 .list = spec.list,
                 .itemInserted = [spec](ModelPrivate &model, const dini::ItemInsertedChange &change) {
@@ -916,19 +795,24 @@ namespace dspx {
                         return;
                     }
                     auto *owner = spec.ownerForSnapshot(model, snapshot);
-                    const auto index = static_cast<int>(snapshot.listIndex.value_or(0));
-                    if (owner && spec.itemAboutToRemove) {
-                        spec.itemAboutToRemove(owner, index, item, nullptr);
+                    const auto index = GroupedRemovalScope::listRemovalIndex(owner, static_cast<int>(snapshot.listIndex.value_or(0)));
+                    const bool grouped = GroupedRemovalScope::isListGroup(owner);
+                    if (owner && !grouped) {
+                        emitMembership(&Owner::itemsAboutToRemove, owner, QList<Object *>{item}, QList<Owner *>{nullptr}, index);
                     }
-                    if (spec.setOwner) {
-                        spec.setOwner(item, nullptr, true);
+                    if (owner) {
+                        emitMembership(&Owner::itemAboutToRemove, owner, item, static_cast<Owner *>(nullptr), index);
                     }
+                    spec.setOwner(item, nullptr, true);
                     spec.removeObject(model, handleFromId(snapshot.id));
-                    if (owner && spec.refreshOwner) {
+                    if (owner && (!grouped || GroupedRemovalScope::needsRefresh(owner))) {
                         spec.refreshOwner(owner, true, true);
                     }
-                    if (owner && spec.itemRemoved) {
-                        spec.itemRemoved(owner, index, item, nullptr);
+                    if (owner) {
+                        emitMembership(&Owner::itemRemoved, owner, item, static_cast<Owner *>(nullptr), index);
+                    }
+                    if (owner && !grouped) {
+                        emitMembership(&Owner::itemsRemoved, owner, QList<Object *>{item}, QList<Owner *>{nullptr}, index);
                     }
                     item->deleteLater();
                 },
@@ -939,16 +823,12 @@ namespace dspx {
                         return;
                     }
                     const auto index = static_cast<int>(change.index);
-                    if (spec.itemAboutToInsert) {
-                        spec.itemAboutToInsert(owner, index, item, nullptr);
-                    }
+                    emitMembership(&Owner::itemsAboutToInsert, owner, QList<Object *>{item}, QList<Owner *>{nullptr}, index);
+                    emitMembership(&Owner::itemAboutToInsert, owner, item, static_cast<Owner *>(nullptr), index);
                     spec.sync(item, change.item, true);
-                    if (spec.refreshOwner) {
-                        spec.refreshOwner(owner, true, true);
-                    }
-                    if (spec.itemInserted) {
-                        spec.itemInserted(owner, index, item, nullptr);
-                    }
+                    spec.refreshOwner(owner, true, true);
+                    emitMembership(&Owner::itemInserted, owner, item, static_cast<Owner *>(nullptr), index);
+                    emitMembership(&Owner::itemsInserted, owner, QList<Object *>{item}, QList<Owner *>{nullptr}, index);
                 },
                 .listRemoved = [spec](ModelPrivate &model, const dini::ListRemovedChange &change) {
                     auto *owner = spec.ownerForAssociationValue(model, change.associationValue);
@@ -957,80 +837,34 @@ namespace dspx {
                         return;
                     }
                     const auto index = static_cast<int>(change.index);
-                    if (owner && spec.itemAboutToRemove) {
-                        spec.itemAboutToRemove(owner, index, item, nullptr);
+                    if (owner) {
+                        emitMembership(&Owner::itemsAboutToRemove, owner, QList<Object *>{item}, QList<Owner *>{nullptr}, index);
                     }
-                    if (spec.setOwner) {
-                        spec.setOwner(item, nullptr, true);
+                    if (owner) {
+                        emitMembership(&Owner::itemAboutToRemove, owner, item, static_cast<Owner *>(nullptr), index);
                     }
+                    spec.setOwner(item, nullptr, true);
                     spec.removeObject(model, handleFromId(change.item.id));
-                    if (owner && spec.refreshOwner) {
+                    if (owner) {
                         spec.refreshOwner(owner, true, true);
                     }
-                    if (owner && spec.itemRemoved) {
-                        spec.itemRemoved(owner, index, item, nullptr);
+                    if (owner) {
+                        emitMembership(&Owner::itemRemoved, owner, item, static_cast<Owner *>(nullptr), index);
+                    }
+                    if (owner) {
+                        emitMembership(&Owner::itemsRemoved, owner, QList<Object *>{item}, QList<Owner *>{nullptr}, index);
                     }
                     item->deleteLater();
                 },
-                .columnUpdated = [spec](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
-                    auto *item = spec.find(model, handleFromId(change.itemId));
-                    if (change.column != spec.associationColumn) {
-                        if (item) {
-                            spec.applyColumn(item, change.column, change.newValue, true);
-                        }
-                        return;
-                    }
-
-                    auto *oldOwner = spec.ownerForAssociationValue(model, change.oldValue);
-                    auto *newOwner = spec.ownerForAssociationValue(model, change.newValue);
-                    if (!item) {
-                        if (spec.refreshOwner) {
-                            refreshUniqueOwner(oldOwner, newOwner, [spec](Owner *owner, bool notify) {
-                                spec.refreshOwner(owner, notify, true);
-                            }, true);
-                        }
-                        return;
-                    }
-
-                    const int oldIndex = static_cast<int>(change.oldListIndex.value_or(0));
-                    const int newIndex = static_cast<int>(change.associationOptions.targetIndex.value_or(0));
-                    if (oldOwner && !newOwner && spec.itemAboutToRemove) {
-                        spec.itemAboutToRemove(oldOwner, oldIndex, item, nullptr);
-                    } else if (!oldOwner && newOwner && spec.itemAboutToInsert) {
-                        spec.itemAboutToInsert(newOwner, newIndex, item, nullptr);
-                    } else if (oldOwner && newOwner) {
-                        if (spec.itemAboutToRemove) {
-                            spec.itemAboutToRemove(oldOwner, oldIndex, item, newOwner);
-                        }
-                        if (spec.itemAboutToInsert) {
-                            spec.itemAboutToInsert(newOwner, newIndex, item, oldOwner);
-                        }
-                    }
-
-                    spec.applyColumn(item, change.column, change.newValue, true);
-                    if (spec.refreshOwner) {
-                        refreshUniqueOwner(oldOwner, newOwner, [spec](Owner *owner, bool notify) {
-                            spec.refreshOwner(owner, notify, true);
-                        }, true);
-                    }
-
-                    if (oldOwner && !newOwner && spec.itemRemoved) {
-                        spec.itemRemoved(oldOwner, oldIndex, item, nullptr);
-                    } else if (!oldOwner && newOwner && spec.itemInserted) {
-                        spec.itemInserted(newOwner, newIndex, item, nullptr);
-                    } else if (oldOwner && newOwner) {
-                        if (spec.itemRemoved) {
-                            spec.itemRemoved(oldOwner, oldIndex, item, newOwner);
-                        }
-                        if (spec.itemInserted) {
-                            spec.itemInserted(newOwner, newIndex, item, oldOwner);
-                        }
-                    }
+                .columnUpdated = [processColumnUpdate, notifyUpdates](ModelPrivate &model, const dini::ColumnUpdatedChange &change) {
+                    processColumnUpdate(model, change);
+                    notifyUpdates(model, {change});
                 },
-                .computedColumnUpdated = [spec](ModelPrivate &model, const dini::ComputedColumnUpdatedChange &change) {
-                    if (auto *item = spec.find(model, handleFromId(change.itemId))) {
-                        spec.applyColumn(item, change.column, change.newValue, true);
-                    }
+                .computedColumnUpdated = [processColumnUpdate, notifyUpdates](ModelPrivate &model, const dini::ComputedColumnUpdatedChange &change) {
+                    const dini::ColumnUpdatedChange update {.itemId = change.itemId, .column = change.column,
+                        .oldValue = change.oldValue, .newValue = change.newValue};
+                    processColumnUpdate(model, update);
+                    notifyUpdates(model, {update});
                 },
                 .listRotated = [spec](ModelPrivate &model, const dini::ListRotatedChange &change) {
                     auto *owner = spec.ownerForAssociationValue(model, change.associationValue);
@@ -1041,14 +875,104 @@ namespace dspx {
                     const auto left = static_cast<int>(change.rotation.startIndex);
                     const auto middle = static_cast<int>(change.rotation.startIndex + static_cast<std::size_t>(normalized));
                     const auto right = static_cast<int>(change.rotation.startIndex + change.rotation.count);
-                    if (spec.aboutToRotate) {
-                        spec.aboutToRotate(owner, left, middle, right);
+                    emit owner->aboutToRotate(left, middle, right);
+                    spec.refreshOwner(owner, true, true);
+                    emit owner->rotated(left, middle, right);
+                },
+                .columnUpdates = [spec, processColumnUpdate, notifyUpdates](ModelPrivate &model, const std::vector<dini::ColumnUpdatedChange> &changes) {
+                    struct Membership {
+                        const dini::ColumnUpdatedChange *change;
+                        Object *item;
+                        int index;
+                    };
+                    std::vector<Membership> members;
+                    Owner *owner = nullptr;
+                    bool attaching = false;
+                    bool compatible = ColumnNotificationScope::isActive();
+                    for (const auto &change : changes) {
+                        if (change.column != spec.associationColumn) continue;
+                        auto *oldOwner = spec.ownerForAssociationValue(model, change.oldValue);
+                        auto *newOwner = spec.ownerForAssociationValue(model, change.newValue);
+                        auto *item = spec.find(model, handleFromId(change.itemId));
+                        if (!item || (oldOwner == nullptr) == (newOwner == nullptr)) {
+                            compatible = false;
+                            break;
+                        }
+                        auto *currentOwner = newOwner ? newOwner : oldOwner;
+                        if (owner && (owner != currentOwner || attaching != bool(newOwner))) {
+                            compatible = false;
+                            break;
+                        }
+                        owner = currentOwner;
+                        attaching = newOwner != nullptr;
+                        const auto index = attaching ? change.associationOptions.targetIndex.value_or(0) : change.oldListIndex.value_or(0);
+                        members.push_back({&change, item, static_cast<int>(index)});
                     }
-                    if (spec.refreshOwner) {
-                        spec.refreshOwner(owner, true, true);
+                    bool descending = false;
+                    if (compatible && members.size() > 1) {
+                        descending = !attaching && members[1].index < members[0].index;
+                        for (std::size_t i = 1; i < members.size(); ++i) {
+                            const auto difference = members[i].index - members[i - 1].index;
+                            if (difference != (attaching ? 1 : descending ? -1 : 0)) {
+                                compatible = false;
+                                break;
+                            }
+                        }
                     }
-                    if (spec.rotated) {
-                        spec.rotated(owner, left, middle, right);
+                    if (!compatible || members.empty()) {
+                        for (const auto &change : changes) processColumnUpdate(model, change);
+                        notifyUpdates(model, changes);
+                        return;
+                    }
+                    QList<Object *> items;
+                    items.reserve(static_cast<qsizetype>(members.size()));
+                    for (const auto &member : members) items.append(member.item);
+                    if (descending) std::reverse(items.begin(), items.end());
+                    const auto start = descending ? members.back().index : members.front().index;
+                    const QList<Owner *> otherOwners(items.size(), nullptr);
+                    const auto aboutTo = attaching ? &Owner::itemsAboutToInsert : &Owner::itemsAboutToRemove;
+                    emitMembership(aboutTo, owner, items, otherOwners, start);
+                    for (const auto &change : changes) {
+                        if (change.column != spec.associationColumn) processColumnUpdate(model, change);
+                    }
+                    for (const auto &member : members) spec.applyColumn(member.item, member.change->column, member.change->newValue, true);
+                    if (spec.refreshOwner) spec.refreshOwner(owner, true, true);
+                    const auto completion = attaching ? &Owner::itemsInserted : &Owner::itemsRemoved;
+                    ColumnNotificationScope::notify(owner, [completion, start, items, otherOwners](Owner *target) {
+                        emitMembership(completion, target, items, otherOwners, start);
+                    });
+                    for (const auto &member : members) {
+                        const auto notification = attaching ? &Owner::itemInserted : &Owner::itemRemoved;
+                        ColumnNotificationScope::notify(owner, [notification, index = member.index,
+                                item = QPointer<Object>(member.item)](Owner *target) {
+                            if (item) {
+                                emitMembership(notification, target, item.data(), static_cast<Owner *>(nullptr), index);
+                            }
+                        });
+                    }
+                    notifyUpdates(model, changes);
+                },
+                .prepareGroupedRemoval = [spec](ModelPrivate &model, const std::vector<const dini::ItemSnapshot *> &snapshots,
+                                                 std::vector<std::function<void()>> &completion) {
+                    std::map<Owner *, std::vector<std::pair<int, Object *>>> groups;
+                    for (const auto *snapshot : snapshots) {
+                        if (!snapshot->listIndex) continue;
+                        auto *owner = spec.ownerForSnapshot(model, *snapshot);
+                        auto *item = spec.find(model, handleFromId(snapshot->id));
+                        if (owner && item) groups[owner].emplace_back(static_cast<int>(*snapshot->listIndex), item);
+                    }
+                    for (auto &[owner, entries] : groups) {
+                        std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+                        if (entries.size() < 2 || entries.back().first - entries.front().first != static_cast<int>(entries.size() - 1)) continue;
+                        QList<Object *> items;
+                        for (const auto &[index, item] : entries) items.append(item);
+                        const auto start = entries.front().first;
+                        GroupedRemovalScope::registerListGroup(owner);
+                        const QList<Owner *> otherOwners(items.size(), nullptr);
+                        emitMembership(&Owner::itemsAboutToRemove, owner, items, otherOwners, start);
+                        completion.emplace_back([owner = QPointer<Owner>(owner), items, otherOwners, start] {
+                            if (owner) emitMembership(&Owner::itemsRemoved, owner.data(), items, otherOwners, start);
+                        });
                     }
                 },
             };

@@ -173,9 +173,7 @@ namespace dspx {
         }
 
         void clearAnchorNodes(AnchorNodeSequence *sequence) {
-            while (auto *node = sequence->firstItem()) {
-                sequence->removeItem(node);
-            }
+            ModelPrivate::get(sequence->parameter()->model())->clearAssociatedSequence(sequence);
         }
 
         void applyFreeValues(FreeValueDataArray *array, const QList<QVariant> &values) {
@@ -190,16 +188,12 @@ namespace dspx {
                 }
                 const auto &curve = static_cast<const opendspx::ParamCurveAnchor &>(*curveRef);
                 const auto nodes = absoluteAnchorNodes(curve);
+                std::vector<opendspx::AnchorNode> sources;
+                sources.reserve(nodes.size());
                 for (const auto &source : nodes) {
-                    if (insertedX.contains(source.x)) {
-                        continue;
-                    }
-                    if (orm::insertAnchorNodeFromOpenDSPX(sequence, {
-                            .interp = source.interp, .x = source.x, .y = source.y,
-                        })) {
-                        insertedX.insert(source.x);
-                    }
+                    sources.push_back({.interp = source.interp, .x = source.x, .y = source.y});
                 }
+                orm::insertAnchorNodesFromOpenDSPX(sequence, sources, insertedX);
             }
         }
 
@@ -289,10 +283,9 @@ namespace dspx {
     namespace orm {
 
         const TableBinding &parameterTableBinding() {
-            static const TableBinding binding = makeKeyedAssociatedTableBinding<Parameter, ParameterMap>({
+            static const TableBinding binding = makeAssociatedTableBinding<Parameter, ParameterMap>({
                 .table = Schema::parameterTable(),
-                .associationColumn = Schema::parameterParent().column(),
-                .keyColumn = Schema::parameterKeyColumn(),
+                .membershipColumns = {Schema::parameterParent().column(), Schema::parameterKeyColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) { return model.ensure<Parameter>(snapshot); },
                 .find = [](ModelPrivate &model, Handle handle) { return model.find<Parameter>(handle); },
                 .removeObject = [](ModelPrivate &model, Handle handle) { model.parameterObjects.remove(handle); },
@@ -304,22 +297,11 @@ namespace dspx {
                 .keyForSnapshot = [](const dini::ItemSnapshot &snapshot) {
                     return parameterKeyFromSnapshot(snapshot);
                 },
-                .setPlacement = [](Parameter *item, ParameterMap *owner, QString key, bool notify) {
-                    ParameterPrivate::get(item)->setPlacement(owner, std::move(key), notify);
+                .setOwner = [](Parameter *item, ParameterMap *owner, bool notify) {
+                    ParameterPrivate::get(item)->setPlacement(owner, QString(), notify);
                 },
                 .refreshOwner = [](ParameterMap *owner, bool notify) { ParameterMapPrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](ParameterMap *owner, const QString &key, Parameter *item, ParameterMap *movedFrom) {
-                    emit owner->itemAboutToInsert(key, item, movedFrom);
-                },
-                .itemInserted = [](ParameterMap *owner, const QString &key, Parameter *item, ParameterMap *movedFrom) {
-                    emit owner->itemInserted(key, item, movedFrom);
-                },
-                .itemAboutToRemove = [](ParameterMap *owner, const QString &key, Parameter *item, ParameterMap *movedTo) {
-                    emit owner->itemAboutToRemove(key, item, movedTo);
-                },
-                .itemRemoved = [](ParameterMap *owner, const QString &key, Parameter *item, ParameterMap *movedTo) {
-                    emit owner->itemRemoved(key, item, movedTo);
-                },
+                .ownerForObject = [](Parameter *item) { return item->parameterMap(); },
             });
             return binding;
         }
@@ -360,7 +342,9 @@ namespace dspx {
         parameterMap = newParameterMap;
         key = std::move(newKey);
         if (notify && mapChanged) {
-            emit q->parameterMapChanged(parameterMap);
+            orm::ColumnNotificationScope::notify(q, [](Parameter *item) {
+                emit item->parameterMapChanged(item->parameterMap());
+            });
         }
     }
 

@@ -43,7 +43,7 @@ namespace dspx {
          * @brief Sets index.
          * @pre model()->document()->transaction() != nullptr && model()->document()->transaction()->state() == dini::TransactionState::Active.
          * @pre index >= 0.
-         * @pre If timeSignatureSequence() != nullptr, no other item in timeSignatureSequence() has index.
+         * @pre If timeSignatureSequence() != nullptr, no other item in timeSignatureSequence() has index after the applied group.
          * @post index() == index.
          */
         void setIndex(int index);

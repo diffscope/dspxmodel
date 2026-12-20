@@ -117,12 +117,8 @@ namespace dspx {
 
     bool NoteSequence::insertItem(Note *item) {
         auto *model = ModelPrivate::get(singingClip()->model());
-        if (auto *transaction = model->recordingTransaction(); transaction &&
-            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && item->model() == singingClip()->model()) {
-            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::noteParent().column(),
-                                           dini::Value::null(), orm::valueFromHandle(singingClip()->handle()));
-            return true;
-        }
+        if (model->recordAssociation(item, Schema::noteParent().column(),
+                                     dini::Value::null(), orm::valueFromHandle(singingClip()->handle()))) return true;
         if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &NoteSequence::insertItem, item)) {
             return true;
         }
@@ -135,12 +131,8 @@ namespace dspx {
 
     bool NoteSequence::removeItem(Note *item) {
         auto *model = ModelPrivate::get(singingClip()->model());
-        if (auto *transaction = model->recordingTransaction(); transaction &&
-            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && item->model() == singingClip()->model()) {
-            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::noteParent().column(),
-                                           orm::valueFromHandle(singingClip()->handle()), dini::Value::null());
-            return true;
-        }
+        if (model->recordAssociation(item, Schema::noteParent().column(),
+                                     orm::valueFromHandle(singingClip()->handle()), dini::Value::null())) return true;
         if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &NoteSequence::removeItem, item)) {
             return true;
         }
@@ -153,13 +145,9 @@ namespace dspx {
 
     bool NoteSequence::moveItem(Note *item, NoteSequence *sequence) {
         auto *model = ModelPrivate::get(singingClip()->model());
-        if (auto *transaction = model->recordingTransaction(); transaction &&
-            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && sequence && sequence != this &&
-            item->model() == singingClip()->model() && sequence->singingClip()->model() == singingClip()->model()) {
-            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::noteParent().column(),
-                                           orm::valueFromHandle(singingClip()->handle()), orm::valueFromHandle(sequence->singingClip()->handle()));
-            return true;
-        }
+        if (sequence && sequence != this && sequence->singingClip()->model() == singingClip()->model() &&
+            model->recordAssociation(item, Schema::noteParent().column(),
+                                     orm::valueFromHandle(singingClip()->handle()), orm::valueFromHandle(sequence->singingClip()->handle()))) return true;
         if (ModelPrivate::get(singingClip()->model())->deferMutation(this, &NoteSequence::moveItem, item, sequence)) {
             return true;
         }
@@ -188,23 +176,13 @@ namespace dspx {
             return;
         }
         auto *modelData = ModelPrivate::get(singingClip()->model());
-        const auto range = asRange();
-        const QList<Note *> removed(range.begin(), range.end());
-        if (!removed.isEmpty()) {
-            modelData->applyMembershipGroup([&] {
-                for (auto *note : removed) removeItem(note);
-            });
-        }
+        modelData->clearAssociatedSequence(this);
         QList<Note *> inserted;
         inserted.reserve(static_cast<qsizetype>(notes.size()));
         for (const auto &source : notes) {
             inserted.append(orm::createNoteFromOpenDSPX(singingClip()->model(), source));
         }
-        if (!inserted.isEmpty()) {
-            modelData->applyMembershipGroup([&] {
-                for (auto *note : inserted) insertItem(note);
-            });
-        }
+        modelData->insertAssociatedItems(this, inserted);
     }
 
 }

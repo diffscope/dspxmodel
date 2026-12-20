@@ -108,6 +108,11 @@ namespace dspx {
         void itemInserted(Label *item);
         void itemAboutToRemove(Label *item);
         void itemRemoved(Label *item);
+        void itemsAboutToInsert(const QList<Label *> &items);
+        void itemsInserted(const QList<Label *> &items);
+        void itemsAboutToRemove(const QList<Label *> &items);
+        void itemsRemoved(const QList<Label *> &items);
+        void itemsUpdated(const QList<Label *> &items);
 
     private:
         ~LabelSequence() override;

@@ -85,14 +85,55 @@ namespace dspx {
         dini::Transaction *recordingTransaction() const;
         QObject *entityParent();
 
+        bool recordAssociation(EntityObject *item, const dini::ColumnHandle &column,
+                               dini::Value expected, dini::Value value) {
+            auto *transaction = recordingTransaction();
+            if (!transaction || transaction->batchMode() != dini::Transaction::BatchMode::Coalesced ||
+                !item || item->model() != q_ptr) {
+                return false;
+            }
+            transaction->updateAssociation(orm::idFromHandle(item->handle()), column,
+                                           std::move(expected), std::move(value));
+            return true;
+        }
+
+        bool recordListInsertion(dini::ListHandle list, dini::Value association, int index, EntityObject *item) {
+            auto *transaction = recordingTransaction();
+            if (!transaction || transaction->batchMode() != dini::Transaction::BatchMode::Coalesced ||
+                association.isNull() || index < 0 || !item || item->model() != q_ptr) return false;
+            transaction->attachListItem(std::move(list), std::move(association), static_cast<std::size_t>(index),
+                                        orm::idFromHandle(item->handle()));
+            return true;
+        }
+
+        bool recordListRemoval(dini::ListHandle list, dini::Value association, int index) {
+            auto *transaction = recordingTransaction();
+            if (!transaction || transaction->batchMode() != dini::Transaction::BatchMode::Coalesced ||
+                association.isNull() || index < 0) return false;
+            transaction->detachListItem(std::move(list), std::move(association), static_cast<std::size_t>(index));
+            return true;
+        }
+
+        bool recordListRotation(dini::ListHandle list, dini::Value association, int first, int middle, int last) {
+            auto *transaction = recordingTransaction();
+            if (!transaction || transaction->batchMode() != dini::Transaction::BatchMode::Coalesced ||
+                association.isNull() || first < 0 || middle < first || last < middle) return false;
+            transaction->rotate(std::move(list), std::move(association),
+                {.startIndex = static_cast<std::size_t>(first), .count = static_cast<std::size_t>(last - first),
+                 .offset = static_cast<std::ptrdiff_t>(middle - first)});
+            return true;
+        }
+
         template <typename Callback>
-        void applyMembershipGroup(Callback callback) {
+        void applyBatch(Callback callback) {
             auto *transaction = requireTransaction();
             if (transaction->isApplyingBatch()) {
+                // A deferred fromOpenDSPX adapter is already being applied.
+                // Its writes must execute before the adapter returns.
                 callback();
                 return;
             }
-            transaction->beginBatch(dini::Transaction::BatchMode::Coalesced);
+            transaction->beginBatch();
             try {
                 callback();
                 transaction->applyBatch();
@@ -102,6 +143,22 @@ namespace dspx {
                 }
                 throw;
             }
+        }
+
+        template <typename Sequence>
+        void clearAssociatedSequence(Sequence *sequence) {
+            const auto range = sequence->asRange();
+            const QList<decltype(sequence->firstItem())> items(range.begin(), range.end());
+            applyBatch([&] {
+                for (auto *item : items) sequence->removeItem(item);
+            });
+        }
+
+        template <typename Sequence, typename Item>
+        void insertAssociatedItems(Sequence *sequence, const QList<Item *> &items) {
+            applyBatch([&] {
+                for (auto *item : items) sequence->insertItem(item);
+            });
         }
 
         template <typename Object, typename Result, typename... Args, typename... Values>
@@ -437,6 +494,22 @@ namespace dspx {
 
         void update(Handle handle, std::vector<dini::ColumnValue> values) {
             requireTransaction()->update(orm::idFromHandle(handle), std::move(values));
+        }
+
+        void updateIfChanged(Handle handle, dini::ColumnHandle column, dini::Value value) {
+            const auto id = orm::idFromHandle(handle);
+            if (auto *transaction = recordingTransaction()) {
+                if (transaction->batchMode() == dini::Transaction::BatchMode::Coalesced) {
+                    transaction->update(id, std::move(column), std::move(value));
+                } else {
+                    transaction->deferBatchOperation([engine = engine, id, column = std::move(column), value = std::move(value)]
+                                                       (dini::Transaction &applying) {
+                        if (engine->read(id, column) != value) applying.update(id, column, value);
+                    });
+                }
+            } else if (engine->read(id, column) != value) {
+                requireTransaction()->update(id, std::move(column), std::move(value));
+            }
         }
 
         void rotate(dini::ListHandle list, const dini::Value &associationValue, int leftIndex, int middleIndex, int rightIndex) {

@@ -123,18 +123,21 @@ namespace dspx {
     }
 
     bool TimeSignatureSequence::insertItem(TimeSignature *item) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordAssociation(item, Schema::timeSignatureParent().column(), dini::Value::null(), orm::valueFromHandle(modelData->modelHandle))) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &TimeSignatureSequence::insertItem, item)) {
             return true;
         }
         if (!item || item->timeSignatureSequence()) {
             return false;
         }
-        auto *modelData = ModelPrivate::get(model());
         modelData->update(item->handle(), Schema::timeSignatureParent().column(), orm::valueFromHandle(modelData->modelHandle));
         return true;
     }
 
     bool TimeSignatureSequence::removeItem(TimeSignature *item) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordAssociation(item, Schema::timeSignatureParent().column(), orm::valueFromHandle(modelData->modelHandle), dini::Value::null())) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &TimeSignatureSequence::removeItem, item)) {
             return true;
         }
@@ -161,14 +164,15 @@ namespace dspx {
         if (ModelPrivate::get(model())->deferMutation(this, &TimeSignatureSequence::fromOpenDSPX, timeSignatures)) {
             return;
         }
-        while (size() > 0) {
-            removeItem(firstItem());
-        }
+        auto *modelData = ModelPrivate::get(model());
+        modelData->clearAssociatedSequence(this);
+        QList<TimeSignature *> items;
         for (const auto &source : timeSignatures) {
-            auto timeSignature = model()->createTimeSignature();
-            timeSignature->fromOpenDSPX(source);
-            insertItem(timeSignature);
+            auto *item = model()->createTimeSignature();
+            item->fromOpenDSPX(source);
+            items.append(item);
         }
+        modelData->insertAssociatedItems(this, items);
     }
 
 }

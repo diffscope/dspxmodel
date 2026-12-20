@@ -99,10 +99,10 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *list) { emit list->sizeChanged(list->size()); });
         }
         if (sizeChanged || itemsChanged) {
-            emit q->itemsChanged();
+            orm::ColumnNotificationScope::notify(q, [](auto *list) { emit list->itemsChanged(); });
         }
     }
 
@@ -155,6 +155,12 @@ namespace dspx {
     }
 
     bool AudioDSPList::insertItem(int index, AudioDSP *item) {
+        const auto *listData = AudioDSPListPrivate::get(this);
+        if (listData->model) {
+            auto *model = ModelPrivate::get(listData->model);
+            if (model->recordingTransaction() && model->recordListInsertion(Schema::audioDSPList(),
+                    listData->associationValue(false), index, item)) return true;
+        }
         if (auto *model = AudioDSPListPrivate::get(this)->model; model && ModelPrivate::get(model)->deferMutation(this, &AudioDSPList::insertItem, index, item)) {
             return true;
         }
@@ -177,6 +183,12 @@ namespace dspx {
     }
 
     AudioDSP *AudioDSPList::removeItem(int index) {
+        const auto *listData = AudioDSPListPrivate::get(this);
+        if (listData->model) {
+            auto *model = ModelPrivate::get(listData->model);
+            if (model->recordingTransaction() && model->recordListRemoval(Schema::audioDSPList(),
+                    listData->associationValue(false), index)) return nullptr;
+        }
         if (auto *model = AudioDSPListPrivate::get(this)->model; model && ModelPrivate::get(model)->deferMutation(this, &AudioDSPList::removeItem, index)) {
             return nullptr;
         }
@@ -191,6 +203,12 @@ namespace dspx {
     }
 
     bool AudioDSPList::rotate(int leftIndex, int middleIndex, int rightIndex) {
+        const auto *listData = AudioDSPListPrivate::get(this);
+        if (listData->model) {
+            auto *model = ModelPrivate::get(listData->model);
+            if (model->recordingTransaction() && model->recordListRotation(Schema::audioDSPList(),
+                    listData->associationValue(false), leftIndex, middleIndex, rightIndex)) return true;
+        }
         if (auto *model = AudioDSPListPrivate::get(this)->model; model && ModelPrivate::get(model)->deferMutation(this, &AudioDSPList::rotate, leftIndex, middleIndex, rightIndex)) {
             return true;
         }
@@ -228,20 +246,28 @@ namespace dspx {
             return;
         }
         Q_D(AudioDSPList);
-        while (size() > 0) {
-            removeItem(size() - 1);
-        }
         if (!d->model) {
             return;
         }
+        auto *modelData = ModelPrivate::get(d->model);
+        const auto oldSize = size();
+        modelData->applyBatch([&] {
+            for (int i = oldSize; i > 0; --i) removeItem(i - 1);
+        });
+        QList<AudioDSP *> items;
         for (const auto &source : audioDSPs) {
             if (!source.isObject()) {
                 continue;
             }
             auto audioDSP = d->model->createAudioDSP();
             audioDSP->fromOpenDSPX(source.toObject());
-            insertItem(size(), audioDSP);
+            items.append(audioDSP);
         }
+        if (!items.isEmpty()) d->associationValue(true);
+        const auto start = size();
+        modelData->applyBatch([&] {
+            for (qsizetype i = 0; i < items.size(); ++i) insertItem(start + static_cast<int>(i), items[i]);
+        });
     }
 
 }

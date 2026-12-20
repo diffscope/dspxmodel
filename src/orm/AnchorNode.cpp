@@ -1,6 +1,7 @@
 #include "AnchorNode.h"
 #include "AnchorNode_p.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -80,21 +81,31 @@ namespace dspx {
 
     namespace orm {
 
-        bool insertAnchorNodeFromOpenDSPX(AnchorNodeSequence *sequence, const opendspx::AnchorNode &source) {
+        void insertAnchorNodesFromOpenDSPX(AnchorNodeSequence *sequence, std::span<const opendspx::AnchorNode> sources,
+                                           std::unordered_set<int> &insertedX) {
             auto *model = ModelPrivate::get(sequence->parameter()->model());
+            auto *transaction = model->requireTransaction();
             const auto association = AnchorNodeSequencePrivate::get(sequence)->associationValue();
-            // An insert into a nonempty sequence updates a neighbor as well. Keep
-            // the explicit attachment on an empty sequence so a transaction that
-            // imports several singleton sequences still creates an undo step.
-            const bool insertAttached = sequence->size() > 0 && !association.isNull();
-            const auto mode = interpolationModeFromOpenDSPX(source.interp).value_or(AnchorNode::None);
-            const auto id = model->requireTransaction()->insert(Schema::anchorNodeTable(), {
-                {Schema::anchorNodeParent().column(), insertAttached ? association : dini::Value::null()},
-                {Schema::anchorNodeInterpolationModeColumn(), dini::Value(static_cast<std::int64_t>(mode))},
-                {Schema::anchorNodeXColumn(), dini::Value(static_cast<std::int64_t>(source.x))},
-                {Schema::anchorNodeYColumn(), dini::Value(static_cast<std::int64_t>(source.y))},
-            });
-            return insertAttached || sequence->insertItem(model->ensure<AnchorNode>(handleFromId(id)));
+            // Limit the temporary operation/event storage to a curve-sized block.
+            constexpr std::size_t maxGroup = 4096;
+            std::size_t index = 0;
+            while (index < sources.size()) {
+                const auto end = index + std::min(maxGroup, sources.size() - index);
+                model->applyBatch([&] {
+                    for (; index < end; ++index) {
+                        const auto &source = sources[index];
+                        if (!insertedX.insert(source.x).second) continue;
+                        if (association.isNull()) throw dini::ConstraintError("anchor sequence has no relation");
+                        const auto mode = interpolationModeFromOpenDSPX(source.interp).value_or(AnchorNode::None);
+                        transaction->insert(Schema::anchorNodeTable(), {
+                            {Schema::anchorNodeParent().column(), association},
+                            {Schema::anchorNodeInterpolationModeColumn(), dini::Value(static_cast<std::int64_t>(mode))},
+                            {Schema::anchorNodeXColumn(), dini::Value(static_cast<std::int64_t>(source.x))},
+                            {Schema::anchorNodeYColumn(), dini::Value(static_cast<std::int64_t>(source.y))},
+                        });
+                    }
+                });
+            }
         }
 
         const OrderSpec &anchorNodeOrderSpec() {
@@ -107,7 +118,7 @@ namespace dspx {
                 .table = Schema::anchorNodeTable(),
                 .membershipColumns = {Schema::anchorNodeParent().column()},
                 .orderColumns = {Schema::anchorNodeXColumn()},
-                .moveSemantics = MoveSemantics::BetweenOwners,
+                .linkColumns = {Schema::anchorNodePreviousItemColumn(), Schema::anchorNodeNextItemColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) { return model.ensure<AnchorNode>(snapshot); },
                 .find = [](ModelPrivate &model, Handle handle) { return model.find<AnchorNode>(handle); },
                 .removeObject = [](ModelPrivate &model, Handle handle) { model.anchorNodeObjects.remove(handle); },
@@ -118,23 +129,7 @@ namespace dspx {
                 },
                 .setOwner = [](AnchorNode *item, AnchorNodeSequence *owner, bool notify) { AnchorNodePrivate::get(item)->setSequence(owner, notify); },
                 .refreshOwner = [](AnchorNodeSequence *owner, bool notify) { AnchorNodeSequencePrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](AnchorNodeSequence *owner, AnchorNode *item, AnchorNodeSequence *movedFrom) {
-                    if (!movedFrom && item->anchorNodeSequence() == owner) {
-                        // Direct insertion materializes a fully initialized row.
-                        // Announce attachment with the same pre-insert placement
-                        // as when attaching an existing detached node.
-                        auto *data = AnchorNodePrivate::get(item);
-                        data->setPlacement({}, false);
-                        data->previousHandle = {};
-                        data->nextHandle = {};
-                        data->previous = nullptr;
-                        data->next = nullptr;
-                    }
-                    emit owner->itemAboutToInsert(item, movedFrom);
-                },
-                .itemInserted = [](AnchorNodeSequence *owner, AnchorNode *item, AnchorNodeSequence *movedFrom) { emit owner->itemInserted(item, movedFrom); },
-                .itemAboutToRemove = [](AnchorNodeSequence *owner, AnchorNode *item, AnchorNodeSequence *movedTo) { emit owner->itemAboutToRemove(item, movedTo); },
-                .itemRemoved = [](AnchorNodeSequence *owner, AnchorNode *item, AnchorNodeSequence *movedTo) { emit owner->itemRemoved(item, movedTo); },
+                .ownerForObject = [](AnchorNode *item) { return item->anchorNodeSequence(); },
             });
             return binding;
         }

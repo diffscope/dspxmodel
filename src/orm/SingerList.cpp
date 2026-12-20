@@ -99,10 +99,10 @@ namespace dspx {
             return;
         }
         if (sizeChanged) {
-            emit q->sizeChanged(size);
+            orm::ColumnNotificationScope::notify(q, [](auto *list) { emit list->sizeChanged(list->size()); });
         }
         if (sizeChanged || itemsChanged) {
-            emit q->itemsChanged();
+            orm::ColumnNotificationScope::notify(q, [](auto *list) { emit list->itemsChanged(); });
         }
     }
 
@@ -161,6 +161,8 @@ namespace dspx {
     }
 
     bool SingerList::insertItem(int index, Singer *item) {
+        if (auto *model = modelFor(this); model && model->recordingTransaction() &&
+            model->recordListInsertion(Schema::singerList(), SingerListPrivate::get(this)->associationValue(false), index, item)) return true;
         if (auto *model = modelFor(this); model && model->deferMutation(this, &SingerList::insertItem, index, item)) {
             return true;
         }
@@ -184,6 +186,8 @@ namespace dspx {
     }
 
     Singer *SingerList::removeItem(int index) {
+        if (auto *model = modelFor(this); model && model->recordingTransaction() &&
+            model->recordListRemoval(Schema::singerList(), SingerListPrivate::get(this)->associationValue(false), index)) return nullptr;
         if (auto *model = modelFor(this); model && model->deferMutation(this, &SingerList::removeItem, index)) {
             return nullptr;
         }
@@ -222,6 +226,8 @@ namespace dspx {
     }
 
     bool SingerList::rotate(int leftIndex, int middleIndex, int rightIndex) {
+        if (auto *model = modelFor(this); model && model->recordingTransaction() &&
+            model->recordListRotation(Schema::singerList(), SingerListPrivate::get(this)->associationValue(false), leftIndex, middleIndex, rightIndex)) return true;
         if (auto *model = modelFor(this); model && model->deferMutation(this, &SingerList::rotate, leftIndex, middleIndex, rightIndex)) {
             return true;
         }
@@ -264,13 +270,16 @@ namespace dspx {
         if (auto *model = modelFor(this); model && model->deferMutation(this, &SingerList::fromOpenDSPX, singers)) {
             return;
         }
-        while (size() > 0) {
-            removeItem(0);
-        }
         auto *owner = sources() ? static_cast<EntityObject *>(sources()) : static_cast<EntityObject *>(mixedSinger());
         if (!owner) {
             return;
         }
+        auto *modelData = ModelPrivate::get(owner->model());
+        const auto oldSize = size();
+        modelData->applyBatch([&] {
+            for (int i = 0; i < oldSize; ++i) removeItem(0);
+        });
+        QList<Singer *> items;
         for (const auto &source : singers) {
             if (!source) {
                 continue;
@@ -288,8 +297,13 @@ namespace dspx {
                 continue;
             }
             target->fromOpenDSPX(source);
-            insertItem(size(), target);
+            items.append(target);
         }
+        if (!items.isEmpty()) SingerListPrivate::get(this)->associationValue(true);
+        const auto start = size();
+        modelData->applyBatch([&] {
+            for (qsizetype i = 0; i < items.size(); ++i) insertItem(start + static_cast<int>(i), items[i]);
+        });
     }
 
 }

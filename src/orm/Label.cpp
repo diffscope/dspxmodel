@@ -50,7 +50,7 @@ namespace dspx {
                 .table = Schema::labelTable(),
                 .membershipColumns = {Schema::labelParent().column()},
                 .orderColumns = {Schema::labelPositionColumn()},
-                .moveSemantics = MoveSemantics::None,
+                .linkColumns = {Schema::labelPreviousItemColumn(), Schema::labelNextItemColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) { return model.ensure<Label>(snapshot); },
                 .find = [](ModelPrivate &model, Handle handle) { return model.find<Label>(handle); },
                 .removeObject = [](ModelPrivate &model, Handle handle) { model.labelObjects.remove(handle); },
@@ -59,18 +59,9 @@ namespace dspx {
                 .ownerForSnapshot = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) {
                     return model.isModelValue(orm::snapshotValue(snapshot, Schema::labelParent().column())) ? model.labels : nullptr;
                 },
-                .ownerForChange = [](ModelPrivate &model, const dini::ColumnUpdatedChange &change, bool oldValue) {
-                    if (change.column == Schema::labelParent().column()) {
-                        return model.isModelValue(oldValue ? change.oldValue : change.newValue) ? model.labels : nullptr;
-                    }
-                    return model.labels;
-                },
                 .setOwner = [](Label *item, LabelSequence *owner, bool notify) { LabelPrivate::get(item)->setSequence(owner, notify); },
                 .refreshOwner = [](LabelSequence *owner, bool notify) { LabelSequencePrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](LabelSequence *owner, Label *item, LabelSequence *) { emit owner->itemAboutToInsert(item); },
-                .itemInserted = [](LabelSequence *owner, Label *item, LabelSequence *) { emit owner->itemInserted(item); },
-                .itemAboutToRemove = [](LabelSequence *owner, Label *item, LabelSequence *) { emit owner->itemAboutToRemove(item); },
-                .itemRemoved = [](LabelSequence *owner, Label *item, LabelSequence *) { emit owner->itemRemoved(item); },
+                .ownerForObject = [](Label *item) { return item->labelSequence(); },
             });
             return binding;
         }

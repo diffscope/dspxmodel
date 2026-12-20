@@ -239,10 +239,24 @@ namespace dspx {
     }
 
     bool FreeValueDataArray::splice(int index, int length, const QList<QVariant> &values) {
+        Q_D(FreeValueDataArray);
+        auto *modelData = ModelPrivate::get(parameter()->model());
+        if (auto *transaction = modelData->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && d->role != Original &&
+            index >= 0 && length >= 0 && values.size() <= std::numeric_limits<int>::max() &&
+            std::all_of(values.cbegin(), values.cend(), [](const auto &value) {
+                return value.typeId() == QMetaType::UnknownType || value.typeId() == QMetaType::Int;
+            })) {
+            if (const auto relation = d->relationHandle()) {
+                transaction->spliceBinary(orm::idFromHandle(relation), Schema::freeValueRelationDataColumn(),
+                    orm::byteOffset(index, recordSize), orm::byteOffset(length, recordSize), encode(values),
+                    orm::maxDenseByteLength(recordSize));
+                return true;
+            }
+        }
         if (ModelPrivate::get(parameter()->model())->deferMutation(this, &FreeValueDataArray::splice, index, length, values)) {
             return true;
         }
-        Q_D(FreeValueDataArray);
         if (index < 0 || length < 0 || index > d->size || length > d->size - index ||
             values.size() > std::numeric_limits<int>::max() - (d->size - length)) {
             return false;
@@ -257,7 +271,6 @@ namespace dspx {
             orm::applyDenseSplice<FreeValueDataArrayPrivate>(this, index, length, values);
             return true;
         }
-        auto *modelData = ModelPrivate::get(parameter()->model());
         auto *transaction = modelData->requireTransaction();
         const auto relation = d->relationHandle();
         if (!relation) {
@@ -276,10 +289,20 @@ namespace dspx {
     }
 
     bool FreeValueDataArray::rotate(int first, int middle, int last) {
+        Q_D(FreeValueDataArray);
+        auto *modelData = ModelPrivate::get(parameter()->model());
+        if (auto *transaction = modelData->recordingTransaction(); transaction &&
+            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && d->role != Original &&
+            first >= 0 && middle >= first && last >= middle) {
+            if (const auto relation = d->relationHandle()) {
+                transaction->rotateBinary(orm::idFromHandle(relation), Schema::freeValueRelationDataColumn(),
+                    orm::byteOffset(first, recordSize), orm::byteOffset(middle, recordSize), orm::byteOffset(last, recordSize));
+                return true;
+            }
+        }
         if (ModelPrivate::get(parameter()->model())->deferMutation(this, &FreeValueDataArray::rotate, first, middle, last)) {
             return true;
         }
-        Q_D(FreeValueDataArray);
         if (first < 0 || middle < first || last < middle || last > d->size) {
             return false;
         }

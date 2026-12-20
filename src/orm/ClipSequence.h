@@ -129,10 +129,11 @@ namespace dspx {
         void itemInserted(Clip *item, ClipSequence *sequenceFromWhichMoved = nullptr);
         void itemAboutToRemove(Clip *item, ClipSequence *sequenceToWhichMoved = nullptr);
         void itemRemoved(Clip *item, ClipSequence *sequenceToWhichMoved = nullptr);
-        void itemsAboutToInsert(const QList<Clip *> &items);
-        void itemsInserted(const QList<Clip *> &items);
-        void itemsAboutToRemove(const QList<Clip *> &items);
-        void itemsRemoved(const QList<Clip *> &items);
+        void itemsAboutToInsert(const QList<Clip *> &items, const QList<ClipSequence *> &sequencesFromWhichMoved);
+        void itemsInserted(const QList<Clip *> &items, const QList<ClipSequence *> &sequencesFromWhichMoved);
+        void itemsAboutToRemove(const QList<Clip *> &items, const QList<ClipSequence *> &sequencesToWhichMoved);
+        void itemsRemoved(const QList<Clip *> &items, const QList<ClipSequence *> &sequencesToWhichMoved);
+        void itemsUpdated(const QList<Clip *> &items);
 
     private:
         ~ClipSequence() override;

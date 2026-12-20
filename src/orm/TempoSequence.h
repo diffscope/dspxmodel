@@ -109,6 +109,11 @@ namespace dspx {
         void itemInserted(Tempo *item);
         void itemAboutToRemove(Tempo *item);
         void itemRemoved(Tempo *item);
+        void itemsAboutToInsert(const QList<Tempo *> &items);
+        void itemsInserted(const QList<Tempo *> &items);
+        void itemsAboutToRemove(const QList<Tempo *> &items);
+        void itemsRemoved(const QList<Tempo *> &items);
+        void itemsUpdated(const QList<Tempo *> &items);
 
     private:
         ~TempoSequence() override;

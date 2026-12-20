@@ -115,12 +115,7 @@ namespace dspx {
                 },
                 .setOwner = [](AudioDSP *item, AudioDSPList *owner, bool notify) { AudioDSPPrivate::get(item)->setAudioDSPList(owner, notify); },
                 .refreshOwner = [](AudioDSPList *owner, bool notify, bool itemsChanged) { AudioDSPListPrivate::get(owner)->refresh(notify, itemsChanged); },
-                .itemAboutToInsert = [](AudioDSPList *owner, int index, AudioDSP *item, AudioDSPList *) { emit owner->itemAboutToInsert(index, item); },
-                .itemInserted = [](AudioDSPList *owner, int index, AudioDSP *item, AudioDSPList *) { emit owner->itemInserted(index, item); },
-                .itemAboutToRemove = [](AudioDSPList *owner, int index, AudioDSP *item, AudioDSPList *) { emit owner->itemAboutToRemove(index, item); },
-                .itemRemoved = [](AudioDSPList *owner, int index, AudioDSP *item, AudioDSPList *) { emit owner->itemRemoved(index, item); },
-                .aboutToRotate = [](AudioDSPList *owner, int left, int middle, int right) { emit owner->aboutToRotate(left, middle, right); },
-                .rotated = [](AudioDSPList *owner, int left, int middle, int right) { emit owner->rotated(left, middle, right); },
+                .ownerForObject = [](AudioDSP *item) { return item->audioDSPList(); },
             });
             return binding;
         }

@@ -116,35 +116,33 @@ namespace dspx {
                 if (ctx.origin() != dini::EventOrigin::Normal) {
                     return;
                 }
+                std::set<dini::ItemId> parents;
+                const auto collectParent = [&](const dini::Value &parent) {
+                    if (!parent.isNull()) parents.insert(parent.asUInt64());
+                };
                 for (const auto &change : changeSet.operations()) {
                     if (change.kind() == dini::ChangeOperationKind::ItemInserted) {
                         const auto &inserted = std::get<dini::ItemInsertedChange>(change.payload());
-                        if (const auto &parent = inserted.item.listAssociationValue; parent && !parent->isNull()) {
-                            queryAndCheck(ctx, parent->asUInt64());
-                        }
+                        collectParent(itemValue(inserted.item, parentRelation.column()));
                     } else if (change.kind() == dini::ChangeOperationKind::ColumnUpdated) {
                         const auto &updated = std::get<dini::ColumnUpdatedChange>(change.payload());
-                        if (updated.column == parentRelation.column() && !updated.newValue.isNull()) {
-                            queryAndCheck(ctx, updated.newValue.asUInt64());
-                        }
+                        if (updated.column == parentRelation.column()) collectParent(updated.newValue);
                     } else if (change.kind() == dini::ChangeOperationKind::ListInserted) {
                         const auto &inserted = std::get<dini::ListInsertedChange>(change.payload());
-                        if (const auto &parent = inserted.item.listAssociationValue; parent && !parent->isNull()) {
-                            queryAndCheck(ctx, parent->asUInt64());
-                        }
+                        collectParent(itemValue(inserted.item, parentRelation.column()));
                     }
                 }
+                for (const auto parent : parents) queryAndCheck(ctx, parent);
+            }
+
+            void coalesced(dini::TransactionContext &ctx, const dini::ChangeSet &changeSet) const {
+                (*this)(ctx, changeSet);
             }
 
         private:
             void queryAndCheck(dini::TransactionContext &ctx, quint64 id) const {
-                auto result = ctx.engine().query(parentTable, {
-                    .filter = dini::FilterExpression(dini::Filter(dini::FieldRef::id(), dini::ComparisonOperator::Equal, dini::Value(static_cast<std::uint64_t>(id))))
-                }).toVector();
-                Q_ASSERT(result.size() == 1);
-                const auto &item = result.front();
-                Q_ASSERT(item.variant.has_value());
-                if (item.variant.value() != variant) {
+                const auto item = querySingle(ctx, parentTable, id, "parent variant item does not exist");
+                if (item.variant != variant) {
                     throw dini::ConstraintError("parent variant does not match");
                 }
             }
@@ -977,7 +975,10 @@ namespace dspx {
                 }
                 std::set<dini::ItemId> changed;
                 for (const auto &operation : changeSet.operations()) {
-                    if (const auto *update = std::get_if<dini::ColumnUpdatedChange>(&operation.payload())) {
+                    if (const auto *inserted = std::get_if<dini::ItemInsertedChange>(&operation.payload())) {
+                        rejectDirectInsertedLinks(inserted->item);
+                        changed.insert(inserted->item.id);
+                    } else if (const auto *update = std::get_if<dini::ColumnUpdatedChange>(&operation.payload())) {
                         if (isLinkColumn(update->column) && !orderedLinkUpdateAllowed()) {
                             throw dini::ConstraintError("ordered link columns are derived");
                         }
@@ -990,6 +991,8 @@ namespace dspx {
                 // old and the new neighbors of every changed row; all other
                 // adjacencies necessarily remain unchanged.
                 auto affected = changed;
+                std::unordered_map<dini::ItemId, dini::OrderedNeighbors> finalNeighbors;
+                finalNeighbors.reserve(changed.size());
                 for (const auto id : changed) {
                     if (!ctx.engine().contains(id)) {
                         continue;
@@ -1001,18 +1004,22 @@ namespace dspx {
                             affected.insert(value.asUInt64());
                         }
                     }
-                    if (hasSequenceKey(item)) {
-                        const auto adjacency = neighbors(ctx, item, {});
-                        if (adjacency.previous) affected.insert(adjacency.previous);
-                        if (adjacency.next) affected.insert(adjacency.next);
-                    }
+                    const auto adjacency = hasSequenceKey(item) ? neighbors(ctx, item, {}) : dini::OrderedNeighbors {};
+                    finalNeighbors.emplace(id, adjacency);
+                    if (adjacency.previous) affected.insert(adjacency.previous);
+                    if (adjacency.next) affected.insert(adjacency.next);
                 }
                 for (const auto id : affected) {
                     if (!ctx.engine().contains(id)) {
                         continue;
                     }
-                    const auto item = ctx.engine().read(id);
-                    const auto adjacency = hasSequenceKey(item) ? neighbors(ctx, item, {}) : dini::OrderedNeighbors {};
+                    auto position = finalNeighbors.find(id);
+                    if (position == finalNeighbors.end()) {
+                        const auto item = ctx.engine().read(id);
+                        position = finalNeighbors.emplace(id, hasSequenceKey(item) ? neighbors(ctx, item, {})
+                                                                                   : dini::OrderedNeighbors {}).first;
+                    }
+                    const auto adjacency = position->second;
                     updateLink(ctx, id, previousColumn, itemIdValue(adjacency.previous));
                     updateLink(ctx, id, nextColumn, itemIdValue(adjacency.next));
                 }
@@ -1475,6 +1482,13 @@ namespace dspx {
                 }
                 std::map<dini::ItemId, OverlapChange> changes;
                 for (const auto &operation : changeSet.operations()) {
+                    if (const auto *inserted = std::get_if<dini::ItemInsertedChange>(&operation.payload())) {
+                        auto finalItem = ctx.engine().read(inserted->item.id);
+                        auto oldItem = finalItem;
+                        setItemValue(oldItem, parent.column(), dini::Value::null());
+                        changes.emplace(finalItem.id, OverlapChange {std::move(oldItem), std::move(finalItem)});
+                        continue;
+                    }
                     const auto *update = std::get_if<dini::ColumnUpdatedChange>(&operation.payload());
                     if (!update) continue;
                     if (update->column == overlapCountColumn && !overlapCountUpdateAllowed()) {
@@ -1498,7 +1512,7 @@ namespace dspx {
                     const auto newParent = itemValue(change.newItem, parent.column());
                     if (!oldParent.isNull()) groups[oldParent.asUInt64()].push_back(&change);
                     if (!newParent.isNull() && newParent != oldParent) groups[newParent.asUInt64()].push_back(&change);
-                    if (!oldParent.isNull() && newParent.isNull()) updateCount(ctx, id, 0);
+                    if (newParent.isNull()) updateCount(ctx, id, 0);
                 }
                 for (const auto &[parentId, group] : groups) {
                     const auto parentValue = itemIdValue(parentId);
@@ -1913,6 +1927,10 @@ namespace dspx {
                 }
             }
 
+            void coalesced(dini::TransactionContext &ctx, const dini::ChangeSet &changeSet) const {
+                (*this)(ctx, changeSet);
+            }
+
         private:
             bool isClip(const dini::ItemSnapshot &item) const {
                 return item.containerKind == dini::ContainerKind::Table &&
@@ -2025,7 +2043,8 @@ namespace dspx {
                              .coalescedCallback = [callback = std::move(callback)](dini::TransactionContext &ctx,
                                                                                   const dini::ChangeSet &changes) {
                                  callback.coalesced(ctx, changes);
-                             }});
+                             },
+                             .coalescedInsertions = true});
         }
 
         template <typename Builder, typename Callback>
@@ -2553,7 +2572,7 @@ namespace dspx {
                     .start = clipPositionColumn,
                     .end = clipEndColumn,
                 });
-                addBeforeApplyHook(clipTableBuilder, ClipCountHook(clipTable,
+                addCoalescedBeforeApplyHook(clipTableBuilder, ClipCountHook(clipTable,
                                                                    clipParent,
                                                                    audioClipVariant,
                                                                    singingClipVariant,
@@ -2826,7 +2845,7 @@ namespace dspx {
                     .start = notePositionColumn,
                     .end = noteEndColumn,
                 });
-                addBeforeApplyHook(noteTableBuilder, ParentVariantCheckHook(clipTable, noteParent, singingClipVariant));
+                addCoalescedBeforeApplyHook(noteTableBuilder, ParentVariantCheckHook(clipTable, noteParent, singingClipVariant));
                 addCoalescedBeforeApplyHook(noteTableBuilder, OrderedLinkHook(noteTable,
                                                                      noteParent,
                                                                      {notePositionColumn, noteLengthColumn, noteKeyNumberColumn},
@@ -2929,7 +2948,7 @@ namespace dspx {
                     .index = dini::IndexKind::Unique,
                     .nullable = true,
                 });
-                addBeforeApplyHook(parameterTableBuilder, ParentVariantCheckHook(clipTable, parameterParent, singingClipVariant));
+                addCoalescedBeforeApplyHook(parameterTableBuilder, ParentVariantCheckHook(clipTable, parameterParent, singingClipVariant));
                 addBeforeApplyHook(parameterTableBuilder, PairedAssociationColumnCheckHook(parameterTable,
                                                                                           parameterParent,
                                                                                           parameterKeyColumn,

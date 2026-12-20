@@ -67,12 +67,15 @@ namespace dspx {
 
     namespace orm {
 
-        Phoneme *createPhonemeFromOpenDSPX(Model *model, const opendspx::Phoneme &source, Handle parentHandle) {
-            auto *modelData = ModelPrivate::get(model);
-            auto id = modelData->requireTransaction()->insert(
-                Schema::phonemeTable(),
-                phonemeValuesFromOpenDSPX(source, orm::valueFromHandle(parentHandle)));
-            return modelData->ensure<Phoneme>(orm::handleFromId(id));
+        void insertPhonemesFromOpenDSPX(Note *note, const std::vector<opendspx::Phoneme> &phonemes) {
+            auto *modelData = ModelPrivate::get(note->model());
+            auto *transaction = modelData->requireTransaction();
+            const auto parent = orm::valueFromHandle(note->handle());
+            modelData->applyBatch([&] {
+                for (const auto &source : phonemes) {
+                    transaction->insert(Schema::phonemeTable(), phonemeValuesFromOpenDSPX(source, parent));
+                }
+            });
         }
 
         const OrderSpec &phonemeOrderSpec() {
@@ -85,7 +88,7 @@ namespace dspx {
                 .table = Schema::phonemeTable(),
                 .membershipColumns = {Schema::phonemeParent().column()},
                 .orderColumns = {Schema::phonemeStartColumn()},
-                .moveSemantics = MoveSemantics::BetweenOwners,
+                .linkColumns = {Schema::phonemePreviousItemColumn(), Schema::phonemeNextItemColumn()},
                 .ensure = [](ModelPrivate &model, const dini::ItemSnapshot &snapshot) { return model.ensure<Phoneme>(snapshot); },
                 .find = [](ModelPrivate &model, Handle handle) { return model.find<Phoneme>(handle); },
                 .removeObject = [](ModelPrivate &model, Handle handle) { model.phonemeObjects.remove(handle); },
@@ -96,10 +99,7 @@ namespace dspx {
                 },
                 .setOwner = [](Phoneme *item, PhonemeSequence *owner, bool notify) { PhonemePrivate::get(item)->setSequence(owner, notify); },
                 .refreshOwner = [](PhonemeSequence *owner, bool notify) { PhonemeSequencePrivate::get(owner)->refresh(notify); },
-                .itemAboutToInsert = [](PhonemeSequence *owner, Phoneme *item, PhonemeSequence *movedFrom) { emit owner->itemAboutToInsert(item, movedFrom); },
-                .itemInserted = [](PhonemeSequence *owner, Phoneme *item, PhonemeSequence *movedFrom) { emit owner->itemInserted(item, movedFrom); },
-                .itemAboutToRemove = [](PhonemeSequence *owner, Phoneme *item, PhonemeSequence *movedTo) { emit owner->itemAboutToRemove(item, movedTo); },
-                .itemRemoved = [](PhonemeSequence *owner, Phoneme *item, PhonemeSequence *movedTo) { emit owner->itemRemoved(item, movedTo); },
+                .ownerForObject = [](Phoneme *item) { return item->phonemeSequence(); },
             });
             return binding;
         }
@@ -199,6 +199,9 @@ namespace dspx {
             }
             d->language = language;
             emit languageChanged(language);
+            if (d->sequence) {
+                emit d->sequence->itemsUpdated({this});
+            }
             return;
         }
         ModelPrivate::get(model())->update(handle(), Schema::phonemeLanguageColumn(), orm::valueFromString(language));
@@ -220,6 +223,9 @@ namespace dspx {
             }
             d->start = start;
             emit startChanged(start);
+            if (d->sequence) {
+                emit d->sequence->itemsUpdated({this});
+            }
             return;
         }
         ModelPrivate::get(model())->update(handle(), Schema::phonemeStartColumn(), dini::Value(static_cast<std::int64_t>(start)));
@@ -241,6 +247,9 @@ namespace dspx {
             }
             d->token = token;
             emit tokenChanged(token);
+            if (d->sequence) {
+                emit d->sequence->itemsUpdated({this});
+            }
             return;
         }
         ModelPrivate::get(model())->update(handle(), Schema::phonemeTokenColumn(), orm::valueFromString(token));
@@ -262,6 +271,9 @@ namespace dspx {
             }
             d->onset = onset;
             emit onsetChanged(onset);
+            if (d->sequence) {
+                emit d->sequence->itemsUpdated({this});
+            }
             return;
         }
         ModelPrivate::get(model())->update(handle(), Schema::phonemeOnsetColumn(), dini::Value(onset));

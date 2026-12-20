@@ -104,6 +104,11 @@ namespace dspx {
         void itemInserted(int index, Track *item);
         void itemAboutToRemove(int index, Track *item);
         void itemRemoved(int index, Track *item);
+        void itemsAboutToInsert(int index, const QList<Track *> &items);
+        void itemsInserted(int index, const QList<Track *> &items);
+        void itemsAboutToRemove(int index, const QList<Track *> &items);
+        void itemsRemoved(int index, const QList<Track *> &items);
+        void itemsUpdated(const QList<Track *> &items);
         void aboutToRotate(int leftIndex, int middleIndex, int rightIndex);
         void rotated(int leftIndex, int middleIndex, int rightIndex);
 

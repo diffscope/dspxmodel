@@ -122,18 +122,21 @@ namespace dspx {
     }
 
     bool TempoSequence::insertItem(Tempo *item) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordAssociation(item, Schema::tempoParent().column(), dini::Value::null(), orm::valueFromHandle(modelData->modelHandle))) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &TempoSequence::insertItem, item)) {
             return true;
         }
         if (!item || item->tempoSequence()) {
             return false;
         }
-        auto *modelData = ModelPrivate::get(model());
         modelData->update(item->handle(), Schema::tempoParent().column(), orm::valueFromHandle(modelData->modelHandle));
         return true;
     }
 
     bool TempoSequence::removeItem(Tempo *item) {
+        auto *modelData = ModelPrivate::get(model());
+        if (modelData->recordAssociation(item, Schema::tempoParent().column(), orm::valueFromHandle(modelData->modelHandle), dini::Value::null())) return true;
         if (ModelPrivate::get(model())->deferMutation(this, &TempoSequence::removeItem, item)) {
             return true;
         }
@@ -160,14 +163,15 @@ namespace dspx {
         if (ModelPrivate::get(model())->deferMutation(this, &TempoSequence::fromOpenDSPX, tempos)) {
             return;
         }
-        while (size() > 0) {
-            removeItem(firstItem());
-        }
+        auto *modelData = ModelPrivate::get(model());
+        modelData->clearAssociatedSequence(this);
+        QList<Tempo *> items;
         for (const auto &source : tempos) {
-            auto tempo = model()->createTempo();
-            tempo->fromOpenDSPX(source);
-            insertItem(tempo);
+            auto *item = model()->createTempo();
+            item->fromOpenDSPX(source);
+            items.append(item);
         }
+        modelData->insertAssociatedItems(this, items);
     }
 
 }

@@ -118,13 +118,11 @@ namespace dspx {
         void itemInserted(Note *item, NoteSequence *sequenceFromWhichMoved = nullptr);
         void itemAboutToRemove(Note *item, NoteSequence *sequenceToWhichMoved = nullptr);
         void itemRemoved(Note *item, NoteSequence *sequenceToWhichMoved = nullptr);
-        /** Membership groups expose their old state at about-to notifications and
-         * their final contents at completion. Multi-item groups also emit the
-         * individual completion signals for compatibility. */
-        void itemsAboutToInsert(const QList<Note *> &items);
-        void itemsInserted(const QList<Note *> &items);
-        void itemsAboutToRemove(const QList<Note *> &items);
-        void itemsRemoved(const QList<Note *> &items);
+        void itemsAboutToInsert(const QList<Note *> &items, const QList<NoteSequence *> &sequencesFromWhichMoved);
+        void itemsInserted(const QList<Note *> &items, const QList<NoteSequence *> &sequencesFromWhichMoved);
+        void itemsAboutToRemove(const QList<Note *> &items, const QList<NoteSequence *> &sequencesToWhichMoved);
+        void itemsRemoved(const QList<Note *> &items, const QList<NoteSequence *> &sequencesToWhichMoved);
+        void itemsUpdated(const QList<Note *> &items);
 
     private:
         ~NoteSequence() override;

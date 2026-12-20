@@ -159,12 +159,8 @@ namespace dspx {
 
     bool ClipSequence::insertItem(Clip *item) {
         auto *model = ModelPrivate::get(track()->model());
-        if (auto *transaction = model->recordingTransaction(); transaction &&
-            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && item->model() == track()->model()) {
-            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::clipParent().column(),
-                                           dini::Value::null(), orm::valueFromHandle(track()->handle()));
-            return true;
-        }
+        if (model->recordAssociation(item, Schema::clipParent().column(),
+                                     dini::Value::null(), orm::valueFromHandle(track()->handle()))) return true;
         if (ModelPrivate::get(track()->model())->deferMutation(this, &ClipSequence::insertItem, item)) {
             return true;
         }
@@ -177,12 +173,8 @@ namespace dspx {
 
     bool ClipSequence::removeItem(Clip *item) {
         auto *model = ModelPrivate::get(track()->model());
-        if (auto *transaction = model->recordingTransaction(); transaction &&
-            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && item->model() == track()->model()) {
-            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::clipParent().column(),
-                                           orm::valueFromHandle(track()->handle()), dini::Value::null());
-            return true;
-        }
+        if (model->recordAssociation(item, Schema::clipParent().column(),
+                                     orm::valueFromHandle(track()->handle()), dini::Value::null())) return true;
         if (ModelPrivate::get(track()->model())->deferMutation(this, &ClipSequence::removeItem, item)) {
             return true;
         }
@@ -195,13 +187,9 @@ namespace dspx {
 
     bool ClipSequence::moveItem(Clip *item, ClipSequence *sequence) {
         auto *model = ModelPrivate::get(track()->model());
-        if (auto *transaction = model->recordingTransaction(); transaction &&
-            transaction->batchMode() == dini::Transaction::BatchMode::Coalesced && item && sequence && sequence != this &&
-            item->model() == track()->model() && sequence->track()->model() == track()->model()) {
-            transaction->updateAssociation(orm::idFromHandle(item->handle()), Schema::clipParent().column(),
-                                           orm::valueFromHandle(track()->handle()), orm::valueFromHandle(sequence->track()->handle()));
-            return true;
-        }
+        if (sequence && sequence != this && sequence->track()->model() == track()->model() &&
+            model->recordAssociation(item, Schema::clipParent().column(),
+                                     orm::valueFromHandle(track()->handle()), orm::valueFromHandle(sequence->track()->handle()))) return true;
         if (ModelPrivate::get(track()->model())->deferMutation(this, &ClipSequence::moveItem, item, sequence)) {
             return true;
         }
@@ -227,13 +215,7 @@ namespace dspx {
             return;
         }
         auto *modelData = ModelPrivate::get(track()->model());
-        const auto range = asRange();
-        const QList<Clip *> removed(range.begin(), range.end());
-        if (!removed.isEmpty()) {
-            modelData->applyMembershipGroup([&] {
-                for (auto *clip : removed) removeItem(clip);
-            });
-        }
+        modelData->clearAssociatedSequence(this);
 
         QList<Clip *> inserted;
         inserted.reserve(static_cast<qsizetype>(clips.size()));
@@ -256,11 +238,7 @@ namespace dspx {
                 }
             }
         }
-        if (!inserted.isEmpty()) {
-            modelData->applyMembershipGroup([&] {
-                for (auto *clip : inserted) insertItem(clip);
-            });
-        }
+        modelData->insertAssociatedItems(this, inserted);
     }
 
     Track *ClipSequence::track() const {

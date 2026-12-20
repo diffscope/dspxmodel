@@ -113,6 +113,10 @@ namespace dspx {
         void itemInserted(const QString &key, Parameter *item, ParameterMap *mapFromWhichMoved = nullptr);
         void itemAboutToRemove(const QString &key, Parameter *item, ParameterMap *mapToWhichMoved = nullptr);
         void itemRemoved(const QString &key, Parameter *item, ParameterMap *mapToWhichMoved = nullptr);
+        void itemsAboutToInsert(const QStringList &keys, const QList<Parameter *> &items, const QList<ParameterMap *> &mapsFromWhichMoved);
+        void itemsInserted(const QStringList &keys, const QList<Parameter *> &items, const QList<ParameterMap *> &mapsFromWhichMoved);
+        void itemsAboutToRemove(const QStringList &keys, const QList<Parameter *> &items, const QList<ParameterMap *> &mapsToWhichMoved);
+        void itemsRemoved(const QStringList &keys, const QList<Parameter *> &items, const QList<ParameterMap *> &mapsToWhichMoved);
 
     private:
         ~ParameterMap() override;
