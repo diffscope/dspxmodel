@@ -393,55 +393,25 @@ namespace dspx {
                 return it.value();
             }
             if constexpr (std::is_same_v<T, Clip>) {
-                Clip *object = nullptr;
                 if (snapshot.variant.has_value() && snapshot.variant.value() == Schema::audioClipVariant()) {
-                    object = AudioClipPrivate::create(handle, q);
-                    audioClipObjects.insert(handle, static_cast<AudioClip *>(object));
-                } else if (snapshot.variant.has_value() && snapshot.variant.value() == Schema::singingClipVariant()) {
-                    object = SingingClipPrivate::create(handle, q);
-                    singingClipObjects.insert(handle, static_cast<SingingClip *>(object));
+                    return ensure<AudioClip>(snapshot);
                 }
-                if (!object) {
-                    return nullptr;
+                if (snapshot.variant.has_value() && snapshot.variant.value() == Schema::singingClipVariant()) {
+                    return ensure<SingingClip>(snapshot);
                 }
-                clipObjects.insert(handle, object);
-                orm::syncClipColumns(object, snapshot, false);
-                return object;
+                return nullptr;
             } else if constexpr (std::is_same_v<T, Singer>) {
-                Singer *object = nullptr;
                 if (snapshot.variant.has_value() && snapshot.variant.value() == Schema::singleSingerVariant()) {
-                    object = SingleSingerPrivate::create(handle, q);
-                    singleSingerObjects.insert(handle, static_cast<SingleSinger *>(object));
-                } else if (snapshot.variant.has_value() && snapshot.variant.value() == Schema::mixedSingerVariant()) {
-                    object = MixedSingerPrivate::create(handle, q);
-                    mixedSingerObjects.insert(handle, static_cast<MixedSinger *>(object));
+                    return ensure<SingleSinger>(snapshot);
                 }
-                if (!object) {
-                    return nullptr;
+                if (snapshot.variant.has_value() && snapshot.variant.value() == Schema::mixedSingerVariant()) {
+                    return ensure<MixedSinger>(snapshot);
                 }
-                singerObjects.insert(handle, object);
-                orm::syncSingerColumns(object, snapshot, false);
-                return object;
+                return nullptr;
             } else {
-                if constexpr (std::is_same_v<T, AudioClip> || std::is_same_v<T, SingingClip>) {
-                    if (auto it = clipObjects.find(handle); it != clipObjects.end()) {
-                        if (auto *object = qobject_cast<T *>(it.value())) {
-                            objectMap<T>().insert(handle, object);
-                            return object;
-                        }
-                        return nullptr;
-                    }
-                }
-                if constexpr (std::is_same_v<T, SingleSinger> || std::is_same_v<T, MixedSinger>) {
-                    if (auto it = singerObjects.find(handle); it != singerObjects.end()) {
-                        if (auto *object = qobject_cast<T *>(it.value())) {
-                            objectMap<T>().insert(handle, object);
-                            return object;
-                        }
-                        return nullptr;
-                    }
-                }
                 auto *object = createObject<T>(handle, q);
+                // Register the object under every applicable type before resolving
+                // relationships or loading children, which may ensure it again.
                 objectMap<T>().insert(handle, object);
                 if constexpr (std::is_same_v<T, AudioClip> || std::is_same_v<T, SingingClip>) {
                     clipObjects.insert(handle, object);
@@ -455,14 +425,19 @@ namespace dspx {
                     orm::syncAnchorNodeColumns(object, snapshot, false);
                 } else if constexpr (std::is_same_v<T, Note>) {
                     orm::syncNoteColumns(object, snapshot, false);
+                    NotePrivate::get(object)->initializeContainers();
                 } else if constexpr (std::is_same_v<T, DynamicMixingAnchor>) {
                     orm::syncDynamicMixingAnchorColumns(object, snapshot, false);
                 } else if constexpr (std::is_same_v<T, Parameter>) {
                     orm::syncParameterColumns(object, snapshot, false);
+                    ParameterPrivate::get(object)->initializeContainers();
                 } else if constexpr (std::is_same_v<T, Phoneme>) {
                     orm::syncPhonemeColumns(object, snapshot, false);
                 } else if constexpr (std::is_same_v<T, SingleSinger> || std::is_same_v<T, MixedSinger>) {
                     orm::syncSingerColumns(object, snapshot, false);
+                    if constexpr (std::is_same_v<T, MixedSinger>) {
+                        MixedSingerPrivate::get(object)->initializeContainers();
+                    }
                 } else if constexpr (std::is_same_v<T, KeySignature>) {
                     orm::syncKeySignatureColumns(object, snapshot, false);
                 } else if constexpr (std::is_same_v<T, Tempo>) {
@@ -471,12 +446,17 @@ namespace dspx {
                     orm::syncTimeSignatureColumns(object, snapshot, false);
                 } else if constexpr (std::is_same_v<T, Track>) {
                     orm::syncTrackColumns(object, snapshot, false);
+                    TrackPrivate::get(object)->initializeContainers();
                 } else if constexpr (std::is_same_v<T, AudioDSP>) {
                     orm::syncAudioDSPColumns(object, snapshot, false);
                 } else if constexpr (std::is_same_v<T, AudioClip> || std::is_same_v<T, SingingClip>) {
                     orm::syncClipColumns(object, snapshot, false);
+                    if constexpr (std::is_same_v<T, SingingClip>) {
+                        SingingClipPrivate::get(object)->initializeContainers();
+                    }
                 } else if constexpr (std::is_same_v<T, Sources>) {
                     orm::syncSourcesColumns(object, snapshot, false);
+                    SourcesPrivate::get(object)->initializeContainers();
                 }
                 return object;
             }

@@ -17,6 +17,7 @@ namespace dspx {
         DSPXMODEL_DECLARE_GET(Parameter)
         DSPXMODEL_FORWARD_CONSTRUCTOR(Parameter)
 
+        void initializeContainers();
         void setPlacement(ParameterMap *parameterMap, QString key, bool notify);
 
         Parameter *q_ptr = nullptr;

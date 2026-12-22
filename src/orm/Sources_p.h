@@ -15,6 +15,8 @@ namespace dspx {
         DSPXMODEL_DECLARE_GET(Sources)
         DSPXMODEL_FORWARD_CONSTRUCTOR(Sources)
 
+        void initializeContainers();
+
         Sources *q_ptr = nullptr;
         QString category;
         SingerList *singers = nullptr;

@@ -75,9 +75,12 @@ namespace dspx {
     Track::Track(Handle handle, Model *model) : EntityObject(handle, model, ModelPrivate::get(model)->entityParent()), d_ptr(new TrackPrivate(this)) {
         Q_D(Track);
         d->clips = ClipSequencePrivate::create(this);
-        ClipSequencePrivate::get(d->clips)->refresh(false);
         d->audioDSPs = AudioDSPListPrivate::create(this);
-        AudioDSPListPrivate::get(d->audioDSPs)->refresh(false, false);
+    }
+
+    void TrackPrivate::initializeContainers() {
+        ClipSequencePrivate::get(clips)->refresh(false);
+        AudioDSPListPrivate::get(audioDSPs)->refresh(false, false);
     }
 
     Track::~Track() = default;

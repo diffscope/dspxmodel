@@ -355,14 +355,20 @@ namespace dspx {
         d->freeEdited = FreeValueDataArrayPrivate::create(this, FreeValueDataArray::Edited);
         d->anchorTransform = AnchorNodeSequencePrivate::create(this, AnchorNodeSequence::Transform);
         d->anchorEdited = AnchorNodeSequencePrivate::create(this, AnchorNodeSequence::Edited);
-        if (!ModelPrivate::get(model)->creatingParameterRelations) {
-            if (ModelPrivate::get(model)->loadStoredArrays(handle)) {
-                FreeValueDataArrayPrivate::get(d->freeTransform)->refresh();
-                FreeValueDataArrayPrivate::get(d->freeEdited)->refresh();
-            }
-            AnchorNodeSequencePrivate::get(d->anchorTransform)->refresh(false);
-            AnchorNodeSequencePrivate::get(d->anchorEdited)->refresh(false);
+    }
+
+    void ParameterPrivate::initializeContainers() {
+        Q_Q(Parameter);
+        auto *modelData = ModelPrivate::get(q->model());
+        if (modelData->creatingParameterRelations) {
+            return;
         }
+        if (modelData->loadStoredArrays(q->handle())) {
+            FreeValueDataArrayPrivate::get(freeTransform)->refresh();
+            FreeValueDataArrayPrivate::get(freeEdited)->refresh();
+        }
+        AnchorNodeSequencePrivate::get(anchorTransform)->refresh(false);
+        AnchorNodeSequencePrivate::get(anchorEdited)->refresh(false);
     }
 
     Parameter::~Parameter() = default;

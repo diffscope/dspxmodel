@@ -17,6 +17,7 @@ namespace dspx {
         DSPXMODEL_DECLARE_GET(Note)
         DSPXMODEL_FORWARD_CONSTRUCTOR(Note)
 
+        void initializeContainers();
         void setSequence(NoteSequence *sequence, bool notify);
         dini::ByteArray workspace() const;
         void setWorkspace(dini::ByteArray workspace);

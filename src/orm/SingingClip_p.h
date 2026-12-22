@@ -15,6 +15,8 @@ namespace dspx {
         DSPXMODEL_DECLARE_GET(SingingClip)
         DSPXMODEL_FORWARD_CONSTRUCTOR(SingingClip)
 
+        void initializeContainers();
+
         SingingClip *q_ptr = nullptr;
         QString defaultLanguage;
         Sources *sources = nullptr;

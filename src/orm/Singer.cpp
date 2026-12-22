@@ -355,7 +355,10 @@ namespace dspx {
         singerData->kind = Singer::Mixed;
         Q_D(MixedSinger);
         d->singers = SingerListPrivate::create(this);
-        SingerListPrivate::get(d->singers)->refresh(false, false);
+    }
+
+    void MixedSingerPrivate::initializeContainers() {
+        SingerListPrivate::get(singers)->refresh(false, false);
     }
 
     MixedSinger::~MixedSinger() = default;

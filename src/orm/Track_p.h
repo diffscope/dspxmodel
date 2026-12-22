@@ -17,6 +17,7 @@ namespace dspx {
         DSPXMODEL_DECLARE_GET(Track)
         DSPXMODEL_FORWARD_CONSTRUCTOR(Track)
 
+        void initializeContainers();
         void setTrackList(TrackList *list, bool notify);
         dini::ByteArray workspace() const;
         void setWorkspace(dini::ByteArray workspace);

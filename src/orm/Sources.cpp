@@ -145,8 +145,11 @@ namespace dspx {
         Q_D(Sources);
         d->singers = SingerListPrivate::create(this);
         d->dynamicMixingAnchors = DynamicMixingAnchorSequencePrivate::create(this);
-        SingerListPrivate::get(d->singers)->refresh(false, false);
-        DynamicMixingAnchorSequencePrivate::get(d->dynamicMixingAnchors)->refresh(false);
+    }
+
+    void SourcesPrivate::initializeContainers() {
+        SingerListPrivate::get(singers)->refresh(false, false);
+        DynamicMixingAnchorSequencePrivate::get(dynamicMixingAnchors)->refresh(false);
     }
 
     Sources::~Sources() = default;

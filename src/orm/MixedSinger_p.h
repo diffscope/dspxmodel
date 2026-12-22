@@ -15,6 +15,8 @@ namespace dspx {
         DSPXMODEL_DECLARE_GET(MixedSinger)
         DSPXMODEL_FORWARD_CONSTRUCTOR(MixedSinger)
 
+        void initializeContainers();
+
         MixedSinger *q_ptr = nullptr;
         QList<double> ratio;
         SingerList *singers = nullptr;

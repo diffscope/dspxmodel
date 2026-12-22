@@ -204,13 +204,19 @@ namespace dspx {
         d->editedPhonemes = PhonemeSequencePrivate::create(this, PhonemeSequence::Edited);
         d->vibratoAmplitudeControlPoints = VibratoPointDataArrayPrivate::create(this, VibratoPointDataArray::Amplitude);
         d->vibratoFrequencyControlPoints = VibratoPointDataArrayPrivate::create(this, VibratoPointDataArray::Frequency);
-        if (!ModelPrivate::get(model)->creatingNote) {
-            PhonemeSequencePrivate::get(d->originalPhonemes)->refresh(false);
-            PhonemeSequencePrivate::get(d->editedPhonemes)->refresh(false);
-            if (ModelPrivate::get(model)->loadStoredArrays(handle)) {
-                VibratoPointDataArrayPrivate::get(d->vibratoAmplitudeControlPoints)->refresh();
-                VibratoPointDataArrayPrivate::get(d->vibratoFrequencyControlPoints)->refresh();
-            }
+    }
+
+    void NotePrivate::initializeContainers() {
+        Q_Q(Note);
+        auto *modelData = ModelPrivate::get(q->model());
+        if (modelData->creatingNote) {
+            return;
+        }
+        PhonemeSequencePrivate::get(originalPhonemes)->refresh(false);
+        PhonemeSequencePrivate::get(editedPhonemes)->refresh(false);
+        if (modelData->loadStoredArrays(q->handle())) {
+            VibratoPointDataArrayPrivate::get(vibratoAmplitudeControlPoints)->refresh();
+            VibratoPointDataArrayPrivate::get(vibratoFrequencyControlPoints)->refresh();
         }
     }
 

@@ -52,8 +52,11 @@ namespace dspx {
         ClipPrivate::get(static_cast<Clip *>(this))->kind = Clip::Singing;
         d_ptr->notes = NoteSequencePrivate::create(this);
         d_ptr->parameters = ParameterMapPrivate::create(this);
-        NoteSequencePrivate::get(d_ptr->notes)->refresh(false);
-        ParameterMapPrivate::get(d_ptr->parameters)->refresh(false);
+    }
+
+    void SingingClipPrivate::initializeContainers() {
+        NoteSequencePrivate::get(notes)->refresh(false);
+        ParameterMapPrivate::get(parameters)->refresh(false);
     }
 
     SingingClip::~SingingClip() = default;

@@ -22,13 +22,18 @@
 #include <dspxmodelORM/AnchorNode.h>
 #include <dspxmodelORM/AnchorNodeSequence.h>
 #include <dspxmodelORM/AudioClip.h>
+#include <dspxmodelORM/AudioDSP.h>
+#include <dspxmodelORM/AudioDSPList.h>
 #include <dspxmodelORM/ClipSequence.h>
 #include <dspxmodelORM/DynamicMixingAnchor.h>
 #include <dspxmodelORM/DynamicMixingAnchorSequence.h>
 #include <dspxmodelORM/FreeValueDataArray.h>
 #include <dspxmodelORM/Model.h>
+#include <dspxmodelORM/MixedSinger.h>
 #include <dspxmodelORM/KeySignature.h>
 #include <dspxmodelORM/KeySignatureSequence.h>
+#include <dspxmodelORM/Label.h>
+#include <dspxmodelORM/LabelSequence.h>
 #include <dspxmodelORM/Note.h>
 #include <dspxmodelORM/NoteSequence.h>
 #include <dspxmodelORM/Parameter.h>
@@ -63,6 +68,9 @@ private slots:
     void clipSequenceCountSignalsAndStorageUpdates();
     void clipSequenceCountsSurviveUndoRedoCascadeAndRestore();
     void clipSequenceCountsSurviveTrackInsertionUndoRedo();
+    void redoCreatedTrackKeepsWrapperIdentity();
+    void materializedHierarchyKeepsWrapperIdentity_data();
+    void materializedHierarchyKeepsWrapperIdentity();
     void clipSequenceCountsResetOnTrackInsertionRollback();
     void undoInsertedNoteDoesNotReadRemovedItem();
     void undoDataArraySpliceEmitsSingleSignal();
@@ -650,6 +658,290 @@ void OrmSignalsTest::clipSequenceCountsSurviveTrackInsertionUndoRedo() {
     QCOMPARE(restoredClips->size(), 0);
     QCOMPARE(restoredClips->audioClipCount(), 0);
     QCOMPARE(restoredClips->singingClipCount(), 0);
+}
+
+void OrmSignalsTest::redoCreatedTrackKeepsWrapperIdentity() {
+    OrmTestContext context;
+    Track *track = nullptr;
+    SingingClip *clip = nullptr;
+    Note *firstNote = nullptr;
+    context.withTransaction([&] {
+        track = context.model.createTrack();
+        track->setName(QStringLiteral("Lead"));
+        track->setColorId(1);
+        track->setHeight(120);
+        QVERIFY(context.model.tracks()->insertItem(0, track));
+        clip = context.model.createSingingClip();
+        clip->setName(QStringLiteral("Test Clip"));
+        clip->setLength(1920);
+        clip->setClipLength(1920);
+        clip->setDefaultLanguage(QStringLiteral("cmn"));
+        auto *sources = context.model.createSources();
+        sources->setCategory(QStringLiteral("diffsinger"));
+        auto *singer = context.model.createSingleSinger();
+        singer->setId(QStringLiteral("qixuan=2.7:singer/qixuan"));
+        QVERIFY(sources->singers()->insertItem(0, singer));
+        clip->setSources(sources);
+        for (int i = 0; i < 3; ++i) {
+            auto *note = context.model.createNote();
+            note->setPosition(i * 480);
+            note->setLength(480);
+            note->setKeyNumber(60 + i * 2);
+            QVERIFY(clip->notes()->insertItem(note));
+            if (!firstNote) {
+                firstNote = note;
+            }
+        }
+        QVERIFY(track->clips()->insertItem(clip));
+        auto *label = context.model.createLabel();
+        label->setText(QStringLiteral("Intro"));
+        QVERIFY(context.model.labels()->insertItem(label));
+    });
+    const auto trackHandle = track->handle();
+    const auto clipHandle = clip->handle();
+    const auto noteHandle = firstNote->handle();
+    context.withTransaction([&] { firstNote->setKeyNumber(61); });
+    context.withTransaction([&] { track->setGain(0.5); });
+
+    auto *engine = context.document.engine();
+    engine->undo();
+    engine->undo();
+    engine->undo();
+    QCOMPARE(context.model.tracks()->size(), 0);
+    QVERIFY(!context.model.find<Track>(trackHandle));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    int insertions = 0;
+    QObject listener;
+    connect(context.model.tracks(), &TrackList::itemInserted, &listener, [&](int, Track *restored) {
+        ++insertions;
+        QCOMPARE(restored->handle(), trackHandle);
+        QCOMPARE(restored, context.model.find<Track>(trackHandle));
+        auto *restoredClip = qobject_cast<SingingClip *>(restored->clips()->firstItem());
+        QVERIFY(restoredClip);
+        QCOMPARE(restoredClip->handle(), clipHandle);
+        QCOMPARE(restoredClip->clipSequence(), restored->clips());
+        QCOMPARE(restoredClip->clipSequence()->track(), restored);
+        QCOMPARE(restoredClip, context.model.find<SingingClip>(clipHandle));
+        QCOMPARE(restoredClip->notes()->firstItem(), context.model.find<Note>(noteHandle));
+        QCOMPARE(restoredClip->notes()->firstItem()->noteSequence(), restoredClip->notes());
+    });
+    engine->redo();
+    QCOMPARE(insertions, 1);
+    QCOMPARE(context.model.tracks()->size(), 1);
+    QCOMPARE(context.model.find<Note>(noteHandle)->keyNumber(), 60);
+}
+
+void OrmSignalsTest::materializedHierarchyKeepsWrapperIdentity_data() {
+    QTest::addColumn<QString>("operation");
+    QTest::newRow("redo-before-deferred-deletion") << QStringLiteral("redo");
+    QTest::newRow("undo-cascade") << QStringLiteral("undo");
+    QTest::newRow("rollback-cascade") << QStringLiteral("rollback");
+    QTest::newRow("restore-snapshot") << QStringLiteral("restore");
+    QTest::newRow("lazy-lookup-in-restored-document") << QStringLiteral("lazy");
+}
+
+void OrmSignalsTest::materializedHierarchyKeepsWrapperIdentity() {
+    QFETCH(QString, operation);
+    OrmTestContext context;
+    Track *track = nullptr;
+    Handle phonemeHandle, anchorHandle, dynamicAnchorHandle, singerHandle;
+    context.withTransaction([&] {
+        auto &model = context.model;
+        track = model.createTrack();
+        if (operation != QStringLiteral("lazy")) {
+            QVERIFY(model.tracks()->insertItem(0, track));
+        }
+        auto *audioDSP = model.createAudioDSP();
+        QVERIFY(track->audioDSPs()->insertItem(0, audioDSP));
+
+        auto *clip = model.createSingingClip();
+        clip->setLength(1920);
+        QVERIFY(track->clips()->insertItem(clip));
+        auto *audioClip = model.createAudioClip();
+        audioClip->setPosition(1920);
+        QVERIFY(track->clips()->insertItem(audioClip));
+
+        auto *note = model.createNote();
+        note->setLength(480);
+        QVERIFY(clip->notes()->insertItem(note));
+        auto *secondNote = model.createNote();
+        secondNote->setPosition(480);
+        secondNote->setLength(480);
+        QVERIFY(clip->notes()->insertItem(secondNote));
+        for (int i = 0; i < 2; ++i) {
+            auto *phoneme = model.createPhoneme();
+            phoneme->setStart(i * 100);
+            QVERIFY(note->editedPhonemes()->insertItem(phoneme));
+            if (i == 0) {
+                phonemeHandle = phoneme->handle();
+            }
+        }
+        QVERIFY(note->vibratoAmplitudeControlPoints()->splice(0, 0, {QPointF(1, 2)}));
+
+        auto *parameter = model.createParameter();
+        QVERIFY(clip->parameters()->insertItem(QStringLiteral("pitch"), parameter));
+        for (auto *sequence : {parameter->anchorEdited(), parameter->anchorTransform()}) {
+            for (int i = 0; i < 2; ++i) {
+                auto *node = model.createAnchorNode();
+                node->setX(i * 10);
+                QVERIFY(sequence->insertItem(node));
+                if (!anchorHandle) {
+                    anchorHandle = node->handle();
+                }
+            }
+        }
+        QVERIFY(parameter->freeEdited()->splice(0, 0, {QVariant(1), QVariant(2)}));
+
+        auto *sources = model.createSources();
+        clip->setSources(sources);
+        auto *mixedSinger = model.createMixedSinger();
+        QVERIFY(sources->singers()->insertItem(0, mixedSinger));
+        auto *singleSinger = model.createSingleSinger();
+        QVERIFY(mixedSinger->singers()->insertItem(0, singleSinger));
+        singerHandle = singleSinger->handle();
+        QVERIFY(sources->singers()->insertItem(1, model.createSingleSinger()));
+        for (int i = 0; i < 2; ++i) {
+            auto *anchor = model.createDynamicMixingAnchor();
+            anchor->setPosition(i * 10);
+            QVERIFY(sources->dynamicMixingAnchors()->insertItem(anchor));
+            if (i == 0) {
+                dynamicAnchorHandle = anchor->handle();
+            }
+        }
+    });
+    const auto trackHandle = track->handle();
+
+    auto verify = [&](Model &model) {
+        const auto verifySequence = [&](auto *sequence, auto owner) {
+            decltype(sequence->firstItem()) previous = nullptr;
+            int count = 0;
+            for (auto *item : sequence->asRange()) {
+                QVERIFY(++count <= sequence->size());
+                QCOMPARE((item->*owner)(), sequence);
+                QCOMPARE(item->previousItem(), previous);
+                QCOMPARE(model.find<EntityObject>(item->handle()), static_cast<EntityObject *>(item));
+                previous = item;
+            }
+            QCOMPARE(count, sequence->size());
+            QCOMPARE(previous, sequence->lastItem());
+        };
+        const auto verifyList = [&](auto *list, auto owner) {
+            const auto items = list->items();
+            QCOMPARE(items.size(), list->size());
+            for (int i = 0; i < items.size(); ++i) {
+                auto *item = items.at(i);
+                QCOMPARE(list->item(i), item);
+                QCOMPARE((item->*owner)(), list);
+                QCOMPARE(model.find<EntityObject>(item->handle()), static_cast<EntityObject *>(item));
+            }
+        };
+
+        auto *restoredTrack = model.find<Track>(trackHandle);
+        QVERIFY(restoredTrack);
+        if (operation != QStringLiteral("lazy")) {
+            QCOMPARE(model.tracks()->item(0), restoredTrack);
+            QCOMPARE(restoredTrack->trackList(), model.tracks());
+        }
+        QCOMPARE(restoredTrack->clips()->size(), 2);
+        QCOMPARE(restoredTrack->audioDSPs()->size(), 1);
+        verifySequence(restoredTrack->clips(), &Clip::clipSequence);
+        verifyList(restoredTrack->audioDSPs(), &AudioDSP::audioDSPList);
+
+        auto *clip = qobject_cast<SingingClip *>(restoredTrack->clips()->firstItem());
+        auto *audioClip = qobject_cast<AudioClip *>(restoredTrack->clips()->lastItem());
+        QVERIFY(clip);
+        QVERIFY(audioClip);
+        QCOMPARE(model.find<SingingClip>(clip->handle()), clip);
+        QCOMPARE(model.find<Clip>(audioClip->handle()), static_cast<Clip *>(audioClip));
+        QCOMPARE(model.find<AudioClip>(audioClip->handle()), audioClip);
+        QCOMPARE(clip->notes()->size(), 2);
+        verifySequence(clip->notes(), &Note::noteSequence);
+        auto *note = clip->notes()->firstItem();
+        QVERIFY(note);
+        QCOMPARE(note->editedPhonemes()->size(), 2);
+        verifySequence(note->editedPhonemes(), &Phoneme::phonemeSequence);
+        QCOMPARE(note->vibratoAmplitudeControlPoints()->items(), (QList<QPointF>{QPointF(1, 2)}));
+
+        QCOMPARE(clip->parameters()->size(), 1);
+        auto *parameter = clip->parameters()->item(QStringLiteral("pitch"));
+        QVERIFY(parameter);
+        QCOMPARE(parameter->parameterMap(), clip->parameters());
+        QCOMPARE(model.find<Parameter>(parameter->handle()), parameter);
+        for (auto *sequence : {parameter->anchorEdited(), parameter->anchorTransform()}) {
+            QCOMPARE(sequence->size(), 2);
+            verifySequence(sequence, &AnchorNode::anchorNodeSequence);
+        }
+        QCOMPARE(parameter->freeEdited()->items(), (QList<QVariant>{QVariant(1), QVariant(2)}));
+
+        auto *sources = clip->sources();
+        QVERIFY(sources);
+        QCOMPARE(sources->singingClip(), clip);
+        QCOMPARE(model.find<Sources>(sources->handle()), sources);
+        QCOMPARE(sources->dynamicMixingAnchors()->size(), 2);
+        verifySequence(sources->dynamicMixingAnchors(), &DynamicMixingAnchor::dynamicMixingAnchorSequence);
+        QCOMPARE(sources->singers()->size(), 2);
+        verifyList(sources->singers(), &Singer::singerList);
+        auto *mixedSinger = qobject_cast<MixedSinger *>(sources->singers()->item(0));
+        QVERIFY(mixedSinger);
+        QCOMPARE(model.find<MixedSinger>(mixedSinger->handle()), mixedSinger);
+        QCOMPARE(model.find<Singer>(mixedSinger->handle()), static_cast<Singer *>(mixedSinger));
+        QCOMPARE(mixedSinger->singers()->size(), 1);
+        verifyList(mixedSinger->singers(), &Singer::singerList);
+        auto *singleSinger = qobject_cast<SingleSinger *>(mixedSinger->singers()->item(0));
+        QVERIFY(singleSinger);
+        QCOMPARE(model.find<SingleSinger>(singleSinger->handle()), singleSinger);
+        QCOMPARE(model.find<Singer>(singleSinger->handle()), static_cast<Singer *>(singleSinger));
+
+        QSet<Handle> handles;
+        for (auto *entity : model.findChildren<EntityObject *>()) {
+            QVERIFY(!handles.contains(entity->handle()));
+            handles.insert(entity->handle());
+            QCOMPARE(model.find<EntityObject>(entity->handle()), entity);
+        }
+    };
+
+    if (operation == QStringLiteral("restore") || operation == QStringLiteral("lazy")) {
+        QBuffer snapshot;
+        QVERIFY(snapshot.open(QIODevice::ReadWrite));
+        context.document.writeSnapshot(&snapshot);
+        QVERIFY(snapshot.seek(0));
+        std::unique_ptr<Document> restoredDocument(Document::restore(&snapshot));
+        QVERIFY(restoredDocument);
+        Model restoredModel(restoredDocument.get());
+        if (operation == QStringLiteral("lazy")) {
+            QCOMPARE(restoredModel.tracks()->size(), 0);
+            QVERIFY(restoredModel.find<Phoneme>(phonemeHandle));
+            QVERIFY(restoredModel.find<AnchorNode>(anchorHandle));
+            QVERIFY(restoredModel.find<DynamicMixingAnchor>(dynamicAnchorHandle));
+            QVERIFY(restoredModel.find<Singer>(singerHandle));
+        }
+        verify(restoredModel);
+        return;
+    }
+
+    QPointer<Track> removedTrack(track);
+    auto *engine = context.document.engine();
+    if (operation == QStringLiteral("redo")) {
+        engine->undo();
+        QVERIFY(!context.model.find<Track>(trackHandle));
+        QVERIFY(removedTrack);
+        engine->redo();
+    } else if (operation == QStringLiteral("undo")) {
+        context.withTransaction([&] { QVERIFY(context.model.destroyItem(track)); });
+        QVERIFY(!context.model.find<Track>(trackHandle));
+        engine->undo();
+    } else {
+        auto transaction = engine->beginTransaction();
+        context.document.setTransaction(&transaction);
+        QVERIFY(context.model.destroyItem(track));
+        QVERIFY(!context.model.find<Track>(trackHandle));
+        transaction.rollback();
+        context.document.setTransaction(nullptr);
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(removedTrack.isNull());
+    verify(context.model);
 }
 
 void OrmSignalsTest::clipSequenceCountsResetOnTrackInsertionRollback() {
