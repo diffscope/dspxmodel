@@ -26,7 +26,6 @@ namespace dspx {
         QML_ELEMENT
         QML_UNCREATABLE("")
         Q_DECLARE_PRIVATE(FreeParameterSelectionModel)
-        Q_MOC_INCLUDE(<dspxmodelORM/SingingClip.h>)
         Q_PROPERTY(SingingClip *singingClip READ singingClip NOTIFY contextChanged)
         Q_PROPERTY(QString parameterId READ parameterId NOTIFY contextChanged)
         Q_PROPERTY(FreeValueDataArray::FreeValueRole role READ role NOTIFY contextChanged)

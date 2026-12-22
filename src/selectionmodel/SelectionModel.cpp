@@ -21,6 +21,7 @@
 #include <dspxmodelORM/SingingClip.h>
 #include <dspxmodelORM/Tempo.h>
 #include <dspxmodelORM/Track.h>
+#include <dspxmodelSelectionModel/FreeParameterSelectionModel.h>
 #include <dspxmodelSelectionModel/private/AnchorNodeSelectionModel_p.h>
 #include <dspxmodelSelectionModel/private/ClipSelectionModel_p.h>
 #include <dspxmodelSelectionModel/private/DynamicMixingAnchorSelectionModel_p.h>

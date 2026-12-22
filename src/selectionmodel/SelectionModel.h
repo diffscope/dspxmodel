@@ -43,8 +43,6 @@ namespace dspx {
         QML_ELEMENT
         QML_UNCREATABLE("")
         Q_DECLARE_PRIVATE(SelectionModel)
-        Q_MOC_INCLUDE(<dspxmodelORM/SingingClip.h>)
-        Q_MOC_INCLUDE(<dspxmodelSelectionModel/FreeParameterSelectionModel.h>)
         Q_PROPERTY(Model *model READ model CONSTANT)
         Q_PROPERTY(SelectionType selectionType READ selectionType NOTIFY selectionTypeChanged)
         Q_PROPERTY(AnchorNodeSelectionModel *anchorNodeSelectionModel READ anchorNodeSelectionModel CONSTANT)
